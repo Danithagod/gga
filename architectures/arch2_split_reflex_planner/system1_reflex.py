@@ -30,6 +30,7 @@ class ReflexPrediction:
     target_xy: tuple[float, float] | None
     steps: tuple[dict[str, Any], ...]
     confidence: float = 1.0
+    thought: str = ""
 
 
 class System1BackendProtocol(Protocol):
@@ -129,10 +130,12 @@ class System1ReflexActor:
         self._prev_frame: np.ndarray | None = None
         self.last_prediction: ReflexPrediction | None = None
         self.forward_passes: int = 0
+        self.stagnant_turns: int = 0
 
     def reset(self) -> None:
         self._prev_frame = None
         self.last_prediction = None
+        self.stagnant_turns = 0
 
     def infer(
         self,
@@ -146,15 +149,31 @@ class System1ReflexActor:
         if prev_rgb is None and len(obs.frames) >= 2:
             prev_rgb = decode_image_bytes_to_rgb(obs.frames[-2][1])
 
-        pred = self.backend.predict_chunk(
-            prev_frame_rgb=prev_rgb,
-            curr_frame_rgb=curr_rgb,
-            blackboard=blackboard,
-            inflight_prefix=inflight_prefix,
-            horizon_steps=self.horizon_steps,
-            viewport=viewport_of(obs, tools),
-            tools=tools,
-        )
+        if prev_rgb is not None and prev_rgb.shape == curr_rgb.shape:
+            pixel_diff = float(np.abs(curr_rgb[::8, ::8].astype(np.float32) - prev_rgb[::8, ::8].astype(np.float32)).mean())
+            if pixel_diff < 1.2:
+                self.stagnant_turns += 1
+            else:
+                self.stagnant_turns = 0
+        else:
+            self.stagnant_turns = 0
+
+        kwargs: dict[str, Any] = {
+            "prev_frame_rgb": prev_rgb,
+            "curr_frame_rgb": curr_rgb,
+            "blackboard": blackboard,
+            "inflight_prefix": inflight_prefix,
+            "horizon_steps": self.horizon_steps,
+            "viewport": viewport_of(obs, tools),
+            "tools": tools,
+        }
+        if getattr(self.backend, "accepts_obs_context", False):
+            kwargs["obs_info"] = dict(obs.info or {})
+            kwargs["held"] = dict(obs.held or {})
+            kwargs["last_action"] = dict(obs.last_action or {})
+            kwargs["elapsed_s"] = float(obs.elapsed_s)
+            kwargs["stagnant_turns"] = self.stagnant_turns
+        pred = self.backend.predict_chunk(**kwargs)
         self._prev_frame = curr_rgb
         self.last_prediction = pred
         self.forward_passes += 1

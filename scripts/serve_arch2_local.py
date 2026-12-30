@@ -43,6 +43,8 @@ def build_llama_server_cmd(
     n_gpu_layers: int = 99,
     parallel: int = 1,
     enable_mtp: bool = True,
+    reasoning_budget: int = 0,
+    image_min_tokens: int = 0,
     alias: str = "Qwen/Qwen3.5-4B",
 ) -> list[str]:
     cmd = [
@@ -70,8 +72,10 @@ def build_llama_server_cmd(
         "-ctv",
         "q8_0",
         "--reasoning-budget",
-        "0",
+        str(reasoning_budget),
     ]
+    if image_min_tokens and int(image_min_tokens) > 0:
+        cmd.extend(["--image-min-tokens", str(int(image_min_tokens))])
     if enable_mtp:
         cmd.extend(["--spec-type", "draft-mtp"])
     return cmd
@@ -124,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--ctx-size", type=int, default=4096)
     parser.add_argument("--ngl", type=int, default=99)
+    parser.add_argument("--reasoning-budget", type=int, default=0, help="Native thinking tokens (0=off, 192/512=short/deep, -1=unlimited).")
+    parser.add_argument("--image-min-tokens", type=int, default=0, help="Min visual tokens (0=auto fast ~480 tok, 1024=high-res grounding).")
     parser.add_argument("--no-mtp", action="store_true", help="Disable draft-mtp speculative decoding.")
     parser.add_argument("--print-cloud-commands", action="store_true")
     args = parser.parse_args(argv)
@@ -146,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         ctx_size=args.ctx_size,
         n_gpu_layers=args.ngl,
         enable_mtp=not args.no_mtp,
+        reasoning_budget=args.reasoning_budget,
+        image_min_tokens=args.image_min_tokens,
     )
     print("Launching:", " ".join(cmd), flush=True)
     env = dict(os.environ)

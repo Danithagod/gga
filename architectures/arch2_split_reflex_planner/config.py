@@ -43,8 +43,10 @@ class Arch2Config:
     system2_api_key_env: str | None = None
     system1_timeout_s: float = 2.5
     system2_timeout_s: float = 12.0
-    vlm_image_mode: str = "motion_strip"  # "motion_strip" | "multi_image"
-    vlm_max_image_dim: int = 768
+    vlm_image_mode: str = "multi_image"  # "multi_image" | "single_image" | "motion_strip"
+    vlm_max_image_dim: int = 640
+    enable_thinking: bool = False
+    self_coach_system2: bool = True
 
     def __post_init__(self) -> None:
         if self.inference_delay_ticks not in (1, 2):

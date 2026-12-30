@@ -214,6 +214,8 @@ class VlmSettings:
     n_gpu_layers: int = 99
     parallel: int = 1
     enable_mtp: bool = True
+    reasoning_budget: int = 0
+    image_min_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -233,6 +235,10 @@ class VlmSettings:
             raise ValueError(f"GPU layers (-ngl) must be between 0 and 999, got {self.n_gpu_layers}.")
         if not (1 <= int(self.parallel) <= 8):
             raise ValueError(f"Parallel slots must be between 1 and 8, got {self.parallel}.")
+        if not (-1 <= int(self.reasoning_budget) <= 4096):
+            raise ValueError(f"Reasoning budget must be between -1 and 4096, got {self.reasoning_budget}.")
+        if not (0 <= int(self.image_min_tokens) <= 4096):
+            raise ValueError(f"image_min_tokens must be between 0 and 4096, got {self.image_min_tokens}.")
         if not str(self.alias).strip():
             raise ValueError("Model alias cannot be empty.")
 
@@ -311,6 +317,8 @@ class LocalVlmRuntime:
                 n_gpu_layers=int(raw.get("n_gpu_layers", defaults.n_gpu_layers)),
                 parallel=int(raw.get("parallel", defaults.parallel)),
                 enable_mtp=bool(raw.get("enable_mtp", defaults.enable_mtp)),
+                reasoning_budget=int(raw.get("reasoning_budget", defaults.reasoning_budget)),
+                image_min_tokens=int(raw.get("image_min_tokens", defaults.image_min_tokens)),
             )
             s.validate()
             return s
@@ -330,7 +338,19 @@ class LocalVlmRuntime:
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             cur = self._settings.to_dict()
-            for key in ("host", "port", "model_path", "mmproj_path", "alias", "ctx_size", "n_gpu_layers", "parallel", "enable_mtp"):
+            for key in (
+                "host",
+                "port",
+                "model_path",
+                "mmproj_path",
+                "alias",
+                "ctx_size",
+                "n_gpu_layers",
+                "parallel",
+                "enable_mtp",
+                "reasoning_budget",
+                "image_min_tokens",
+            ):
                 if key in patch and patch[key] is not None:
                     cur[key] = patch[key]
                 elif key == "mmproj_path" and key in patch and patch[key] in (None, ""):
@@ -345,6 +365,8 @@ class LocalVlmRuntime:
                 n_gpu_layers=int(cur["n_gpu_layers"]),
                 parallel=int(cur["parallel"]),
                 enable_mtp=bool(cur["enable_mtp"]),
+                reasoning_budget=int(cur["reasoning_budget"]),
+                image_min_tokens=int(cur["image_min_tokens"]),
             )
             updated.validate()
             self._settings = updated
@@ -432,6 +454,8 @@ class LocalVlmRuntime:
             n_gpu_layers=settings.n_gpu_layers,
             parallel=settings.parallel,
             enable_mtp=settings.enable_mtp,
+            reasoning_budget=settings.reasoning_budget,
+            image_min_tokens=settings.image_min_tokens,
             alias=settings.alias,
         )
         # If no mmproj selected, strip --mmproj <path>

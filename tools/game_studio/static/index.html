@@ -411,6 +411,15 @@
   .ai-play-bar b { font-weight: 650; flex: none; }
   .ai-play-bar .ai-stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-family: var(--mono); }
   .ai-play-bar .ai-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .ai-thought-bar {
+    position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 10;
+    max-width: min(86%, 720px); padding: 5px 12px; border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 10px; background: rgba(16, 18, 24, 0.88); color: #dbeafe;
+    font-size: var(--fs-xs); line-height: 1.4; backdrop-filter: blur(8px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); pointer-events: none;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .ai-thought-bar b { color: #7dd3fc; font-weight: 650; margin-right: 6px; }
   .ai-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #38bdf8; }
   .ai-dot.live { animation: breathe 1.3s ease-in-out infinite; box-shadow: 0 0 10px rgba(56, 189, 248, 0.8); }
   .ai-dot.done { background: var(--pass); }
@@ -786,6 +795,7 @@
             <svg class="ai-play-hud" id="aiPlayHud" aria-hidden="true"></svg>
           </div>
         </div>
+        <div class="ai-thought-bar" id="aiThoughtBar" hidden><b>Thought</b><span id="aiThoughtText"></span></div>
         <div class="ai-play-bar" id="aiPlayBar" hidden role="status">
           <span class="ai-dot live" id="aiPlayDot"></span>
           <b id="aiPlayModel">Qwen/Qwen3.5-4B</b>
@@ -1031,11 +1041,13 @@
     <div class="two">
       <div class="field"><span class="label">Ticks</span><wa-select id="watchTicks" aria-label="Ticks"></wa-select></div>
       <div class="field"><span class="label">Frame mode</span><wa-select id="watchImageMode" aria-label="Frame mode"></wa-select></div>
-      <div class="field"><label for="watchVlmUrl">Local VLM URL</label><input id="watchVlmUrl" type="text" value="http://127.0.0.1:8080/v1" /></div>
+      <div class="field"><span class="label">Game clock</span><wa-select id="watchClockMode" aria-label="Game clock"></wa-select></div>
       <div class="field"><label for="watchVlmModel">Model</label><input id="watchVlmModel" type="text" value="Qwen/Qwen3.5-4B" /></div>
+      <div class="field" style="grid-column: 1 / -1;"><label for="watchVlmUrl">Local VLM URL</label><input id="watchVlmUrl" type="text" value="http://127.0.0.1:8080/v1" /></div>
     </div>
     <div class="watch-switches">
       <wa-switch id="watchUseVlm" checked>Use live local VLM (turn off for instant mock test)</wa-switch>
+      <wa-switch id="watchThinking">Enable native Qwen3.5 &lt;think&gt; reasoning (set Thinking budget &gt; 0 in Model settings)</wa-switch>
       <wa-switch id="watchHeaded">Also open visible desktop Chromium window</wa-switch>
     </div>
     <p class="hint">Runs the real Kaggle Playwright harness read-only and streams live frames, cyan target reticle, actions, and latency directly onto the stage.</p>
@@ -1108,6 +1120,8 @@
         <div class="field"><span class="label">Context size</span><wa-select id="vlmCtx" aria-label="Context size"></wa-select></div>
         <div class="field"><label for="vlmNgl">GPU layers (-ngl)</label><input id="vlmNgl" type="number" min="0" max="999" value="99" /><p class="hint">99 = full GPU offload · 0 = CPU only</p></div>
         <div class="field"><label for="vlmAlias">Model alias</label><input id="vlmAlias" type="text" value="Qwen/Qwen3.5-4B" /></div>
+        <div class="field"><span class="label">Thinking budget</span><wa-select id="vlmReasoning" aria-label="Thinking budget"></wa-select></div>
+        <div class="field"><span class="label">Vision grounding tokens</span><wa-select id="vlmImageTokens" aria-label="Vision grounding tokens"></wa-select></div>
       </div>
       <div class="save-row">
         <wa-switch id="vlmMtp" checked>Multi-Token Prediction (draft-mtp)</wa-switch>
@@ -1317,8 +1331,11 @@ async function init() {
   setOptions($('genVp'), VIEWPORTS, '1600x1000');
   setOptions($('impVp'), VIEWPORTS, '1600x1000');
   setOptions($('watchTicks'), [['8', '8 ticks', 'quick'], ['20', '20 ticks'], ['40', '40 ticks', 'default'], ['80', '80 ticks'], ['150', '150 ticks']], '40');
-  setOptions($('watchImageMode'), [['motion_strip', 'Motion strip [Iₜ₋₁|Iₜ]', 'default'], ['multi_image', 'Two frames']], 'motion_strip');
+  setOptions($('watchImageMode'), [['multi_image', 'Two frames (motion)', 'default'], ['single_image', 'Single frame (fastest)'], ['motion_strip', 'Motion strip [Iₜ₋₁|Iₜ]']], 'multi_image');
+  setOptions($('watchClockMode'), [['pause_the_clock', 'Pause while thinking', 'fair baseline'], ['realtime_20fps', 'Real-time 20 FPS', 'competition']], 'pause_the_clock');
   setOptions($('vlmCtx'), [['2048', '2,048 tokens'], ['4096', '4,096 tokens', 'default'], ['8192', '8,192 tokens'], ['16384', '16,384 tokens']], '4096');
+  setOptions($('vlmReasoning'), [['0', '0 · Fast + JSON thought', 'default'], ['192', '192 · Short <think>'], ['512', '512 · Deep <think>'], ['-1', '-1 · Unlimited <think>']], '0');
+  setOptions($('vlmImageTokens'), [['0', 'Auto · Fast (~480 tok)', 'default'], ['512', '512 · Balanced'], ['1024', '1024 · High grounding'], ['1536', '1536 · Max detail']], '0');
   $('vlmModal').addEventListener('wa-after-hide', stopVlmPolling);
   setHtml($('ideasMenu'), $('ideasMenu').innerHTML + IDEAS.map(([label], i) => `<wa-dropdown-item value="${i}">${label}</wa-dropdown-item>`).join(''));
 
@@ -2946,9 +2963,11 @@ async function startWatchAi() {
     const ticks = parseInt($('watchTicks').value, 10) || 40;
     const useVlm = Boolean($('watchUseVlm').checked);
     const headed = Boolean($('watchHeaded').checked);
+    const enableThinking = Boolean($('watchThinking').checked);
+    const clockMode = $('watchClockMode').value || 'pause_the_clock';
     const s1Url = $('watchVlmUrl').value.trim() || 'http://127.0.0.1:8080/v1';
     const s1Model = $('watchVlmModel').value.trim() || 'Qwen/Qwen3.5-4B';
-    const imageMode = $('watchImageMode').value || 'motion_strip';
+    const imageMode = $('watchImageMode').value || 'multi_image';
 
     const snap = await post('/api/play/runs', {
       game_id: e.game_id,
@@ -2956,8 +2975,11 @@ async function startWatchAi() {
       s1_url: useVlm ? s1Url : null,
       s1_model: s1Model,
       image_mode: imageMode,
+      clock_mode: clockMode,
+      enable_thinking: enableThinking,
       use_vlm: useVlm,
       headed,
+      latency_ticks: clockMode === 'realtime_20fps' ? 1 : 0,
     });
     closeModal('watchModal');
     S.watchRun = snap;
@@ -2966,6 +2988,7 @@ async function startWatchAi() {
     S.scoreHistory = [];
     $('aiPlayLayer').hidden = false;
     $('aiPlayBar').hidden = false;
+    $('aiThoughtBar').hidden = true;
     $('aiPlayImg').removeAttribute('src');
     renderWatchControls();
     renderWatchBar(snap);
@@ -3025,6 +3048,9 @@ function applyWatchFrame(snap) {
   if (snap.latest_frame_b64) $('aiPlayImg').src = snap.latest_frame_b64;
   renderWatchBar(snap);
   renderAiPlayHud();
+  const thought = (snap.last_thought || '').trim();
+  $('aiThoughtBar').hidden = !thought;
+  if (thought) $('aiThoughtText').textContent = thought;
 
   // Pipe live AI telemetry into the Checks tab's Live state & sparkline
   if (snap.tick > 0 || snap.player_xy || snap.goal_xy) {
@@ -3134,6 +3160,7 @@ function closeWatchAiOverlay() {
   S.watchHudKey = '';
   $('aiPlayLayer').hidden = true;
   $('aiPlayBar').hidden = true;
+  $('aiThoughtBar').hidden = true;
   $('aiPlayHud').innerHTML = '';
   renderWatchControls();
 }
@@ -3308,6 +3335,8 @@ function renderVlmModal(st, hydrateForm = false) {
     setOptions($('vlmCtx'), [['2048', '2,048 tokens'], ['4096', '4,096 tokens', 'default'], ['8192', '8,192 tokens'], ['16384', '16,384 tokens']], String(cfg.ctx_size ?? 4096));
     $('vlmNgl').value = String(cfg.n_gpu_layers ?? 99);
     $('vlmAlias').value = cfg.alias || 'Qwen/Qwen3.5-4B';
+    $('vlmReasoning').value = String(cfg.reasoning_budget ?? 0);
+    $('vlmImageTokens').value = String(cfg.image_min_tokens ?? 0);
     $('vlmMtp').checked = Boolean(cfg.enable_mtp);
   }
 
@@ -3344,6 +3373,8 @@ async function saveVlmSettings(restartIfRunning = false) {
       alias,
       model_path: modelPath,
       mmproj_path: mmprojPath,
+      reasoning_budget: parseInt($('vlmReasoning').value, 10),
+      image_min_tokens: parseInt($('vlmImageTokens').value, 10),
       enable_mtp: Boolean($('vlmMtp').checked),
       restart_if_running: restartIfRunning,
     });
@@ -3375,6 +3406,8 @@ async function vlmAction(action) {
           alias: $('vlmAlias').value.trim() || 'Qwen/Qwen3.5-4B',
           model_path: modelPath,
           mmproj_path: $('vlmMmprojPath').value || null,
+          reasoning_budget: parseInt($('vlmReasoning').value, 10),
+          image_min_tokens: parseInt($('vlmImageTokens').value, 10),
           enable_mtp: Boolean($('vlmMtp').checked),
         });
       }

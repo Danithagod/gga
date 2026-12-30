@@ -241,11 +241,14 @@ class StartLivePlayRequest(BaseModel):
     s1_model: str = DEFAULT_LOCAL_VLM_MODEL
     s2_url: str | None = None
     s2_model: str = "Qwen/Qwen4-35B-A3B"
-    image_mode: str = "motion_strip"
+    image_mode: str = "multi_image"
+    max_image_dim: int = Field(default=640, ge=384, le=1600)
+    clock_mode: str = "pause_the_clock"
+    enable_thinking: bool = False
     use_vlm: bool = True
     headed: bool = False
-    latency_ticks: int = Field(default=1, ge=0, le=2)
-    s1_timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
+    latency_ticks: int = Field(default=0, ge=0, le=2)
+    s1_timeout_s: float = Field(default=25.0, ge=1.0, le=120.0)
 
 
 class VlmSettingsRequest(BaseModel):
@@ -258,6 +261,8 @@ class VlmSettingsRequest(BaseModel):
     n_gpu_layers: int | None = None
     parallel: int | None = None
     enable_mtp: bool | None = None
+    reasoning_budget: int | None = None
+    image_min_tokens: int | None = None
     restart_if_running: bool = False
 
 
@@ -868,6 +873,9 @@ def create_app(
                 s2_url=req.s2_url,
                 s2_model=req.s2_model,
                 image_mode=req.image_mode,
+                max_image_dim=req.max_image_dim,
+                clock_mode=req.clock_mode,
+                enable_thinking=req.enable_thinking,
                 use_vlm=req.use_vlm,
                 headed=req.headed,
                 latency_ticks=req.latency_ticks,

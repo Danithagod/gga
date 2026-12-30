@@ -31,7 +31,7 @@ from architectures.arch2_split_reflex_planner.agent import SplitReflexPlannerAge
 from env.playwright_harness import ClockMode, HarnessConfig, PlaywrightGGAHarness
 from eval_games.readers import get_eval_reader
 from gga_core.base import SafeOfficialAgent
-from tools.game_studio.catalog import StudioCatalog
+from tools.game_studio.catalog import StudioCatalog, sanitize_public_brief_text
 
 DEFAULT_LOCAL_VLM_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_LOCAL_VLM_MODEL = "Qwen/Qwen3.5-4B"
@@ -148,7 +148,9 @@ class LivePlaySession:
     s1_url: str | None = DEFAULT_LOCAL_VLM_URL
     use_vlm: bool = True
     headed: bool = False
-    image_mode: str = "motion_strip"
+    image_mode: str = "multi_image"
+    clock_mode: str = "pause_the_clock"
+    enable_thinking: bool = False
     max_ticks: int = 40
     tick: int = 0
     started_at: float = field(default_factory=time.time)
@@ -161,6 +163,7 @@ class LivePlaySession:
     player_xy: list[float] | None = None
     goal_xy: list[float] | None = None
     last_action: dict[str, Any] = field(default_factory=dict)
+    last_thought: str = ""
     blackboard_goal: str = ""
     last_decision_ms: float = 0.0
     vlm_mean_ms: float = 0.0
@@ -249,11 +252,14 @@ class LivePlayManager:
         s1_model: str = DEFAULT_LOCAL_VLM_MODEL,
         s2_url: str | None = None,
         s2_model: str = "Qwen/Qwen4-35B-A3B",
-        image_mode: str = "motion_strip",
+        image_mode: str = "multi_image",
+        max_image_dim: int = 640,
+        clock_mode: str = "pause_the_clock",
+        enable_thinking: bool = False,
         use_vlm: bool = True,
         headed: bool = False,
-        latency_ticks: int = 1,
-        s1_timeout_s: float = 15.0,
+        latency_ticks: int = 0,
+        s1_timeout_s: float = 25.0,
     ) -> dict[str, Any]:
         entry = self.catalog.get_entry(game_id)
         # Stop any previous live watch session cleanly first
@@ -287,6 +293,8 @@ class LivePlayManager:
             use_vlm=effective_use_vlm,
             headed=bool(headed),
             image_mode=image_mode,
+            clock_mode=clock_mode,
+            enable_thinking=bool(enable_thinking),
             max_ticks=max(1, min(200, int(ticks))),
         )
         handle = _LiveHandle(state)
@@ -308,6 +316,9 @@ class LivePlayManager:
                 "s2_url": s2_url,
                 "s2_model": s2_model,
                 "image_mode": image_mode,
+                "max_image_dim": max(384, min(1600, int(max_image_dim))),
+                "clock_mode": clock_mode,
+                "enable_thinking": bool(enable_thinking),
                 "headed": bool(headed),
                 "latency_ticks": max(0, min(2, int(latency_ticks))),
                 "s1_timeout_s": float(s1_timeout_s),
@@ -355,6 +366,9 @@ class LivePlayManager:
         s2_url: str | None,
         s2_model: str,
         image_mode: str,
+        max_image_dim: int,
+        clock_mode: str,
+        enable_thinking: bool,
         headed: bool,
         latency_ticks: int,
         s1_timeout_s: float,
@@ -376,18 +390,27 @@ class LivePlayManager:
             if self._harness_factory is not None:
                 harness = self._harness_factory(entry, headed=headed)
             else:
+                cm = (
+                    ClockMode.REALTIME_20FPS
+                    if clock_mode == ClockMode.REALTIME_20FPS.value
+                    else ClockMode.PAUSE_THE_CLOCK
+                )
                 cfg = HarnessConfig(
-                    clock_mode=ClockMode.PAUSE_THE_CLOCK,
+                    clock_mode=cm,
                     viewport=(int(entry.viewport[0]), int(entry.viewport[1])),
                     full_viewport=bool(entry.full_viewport),
                     headless=not headed,
                     read_train_state=not is_eval_or_official,
                     simulated_latency_ticks=latency_ticks,
                 )
+                clean_desc = sanitize_public_brief_text(entry.description or entry.title or entry.game_id)
+                clean_ctrl = sanitize_public_brief_text(
+                    entry.controls or "Click or Space to start; Arrow keys / WASD / Mouse."
+                )
                 harness = PlaywrightGGAHarness(
                     entry_html,
-                    description=entry.description or entry.title or entry.game_id,
-                    controls=entry.controls or "Click or Space to start; Arrow keys / WASD / Mouse.",
+                    description=clean_desc,
+                    controls=clean_ctrl,
                     game_id=entry.game_id.removeprefix("official_") if entry.read_only else entry.game_id,
                     title=entry.title,
                     genre=entry.genre,
@@ -406,8 +429,12 @@ class LivePlayManager:
                     system2_url=s2_url,
                     system2_model=s2_model,
                     image_mode=image_mode,
+                    max_image_dim=max_image_dim,
                     enable_async_thread=False,
+                    enable_thinking=enable_thinking,
+                    self_coach_system2=True,
                     system1_timeout_s=s1_timeout_s,
+                    system2_timeout_s=max(s1_timeout_s, 20.0),
                 )
             else:
                 agent = SplitReflexPlannerAgent()
@@ -487,6 +514,7 @@ class LivePlayManager:
                     "x": act_sum["x"],
                     "y": act_sum["y"],
                     "target_xy": target_xy,
+                    "thought": str(diag.get("last_thought") or ""),
                     "score": round(score_val, 2),
                     "phase": phase_val,
                 }
@@ -500,6 +528,7 @@ class LivePlayManager:
                     st.player_xy = player_xy
                     st.goal_xy = goal_xy
                     st.last_action = act_sum
+                    st.last_thought = str(diag.get("last_thought") or "")
                     st.blackboard_goal = str(diag.get("blackboard_goal") or "")
                     st.last_decision_ms = dec_ms
                     st.vlm_mean_ms = float(s1_stats.get("mean_latency_ms") or 0.0)

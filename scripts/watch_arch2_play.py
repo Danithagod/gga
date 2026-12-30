@@ -58,8 +58,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--s1-model", default=DEFAULT_LOCAL_VLM_MODEL)
     parser.add_argument("--s2-url", default=None, help="Optional System 2 VLM base URL.")
     parser.add_argument("--s2-model", default="Qwen/Qwen4-35B-A3B")
-    parser.add_argument("--image-mode", default="motion_strip", choices=["motion_strip", "multi_image"])
-    parser.add_argument("--latency-ticks", type=int, default=1)
+    parser.add_argument("--image-mode", default="multi_image", choices=["multi_image", "single_image", "motion_strip"])
+    parser.add_argument("--max-image-dim", type=int, default=640)
+    parser.add_argument("--clock-mode", default="pause_the_clock", choices=["pause_the_clock", "realtime_20fps"])
+    parser.add_argument("--thinking", action="store_true", help="Enable native Qwen3.5 <think> channel (needs reasoning-budget > 0).")
+    parser.add_argument("--latency-ticks", type=int, default=0)
     parser.add_argument("--headless", action="store_true", help="Run without opening a visible desktop browser window.")
     parser.add_argument("--mock", action="store_true", help="Use deterministic local CPU mock instead of live VLM.")
     args = parser.parse_args(argv)
@@ -83,6 +86,9 @@ def main(argv: list[str] | None = None) -> int:
         s2_url=args.s2_url,
         s2_model=args.s2_model,
         image_mode=args.image_mode,
+        max_image_dim=args.max_image_dim,
+        clock_mode=args.clock_mode,
+        enable_thinking=args.thinking,
         use_vlm=not args.mock,
         headed=not args.headless,
         latency_ticks=args.latency_ticks,
@@ -114,6 +120,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"phase={frame_snap.get('phase'):<8} | score={frame_snap.get('score')}",
                     flush=True,
                 )
+                thought = (frame_snap.get("last_thought") or "").strip()
+                if thought:
+                    print(f"       thought: {thought[:160]}", flush=True)
     except KeyboardInterrupt:
         print("\nStopping live watch session...", flush=True)
         mgr.stop_run(run_id)

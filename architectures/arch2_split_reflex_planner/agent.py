@@ -25,6 +25,7 @@ from architectures.arch2_split_reflex_planner.vlm_client import (
 )
 from gga_core.base import BaseGGAAgent
 from gga_core.official import Action, Observation, ToolSpec
+from gga_core.protocol_helpers import decode_image_bytes_to_rgb
 
 
 class SplitReflexPlannerAgent(BaseGGAAgent):
@@ -51,11 +52,12 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     model=s1_model,
                     api_key_env=self.config.system1_api_key_env or "GGA_S1_API_KEY",
                     timeout_s=self.config.system1_timeout_s,
-                    max_tokens=256,
-                    temperature=0.0,
+                    max_tokens=768 if self.config.enable_thinking else 384,
+                    temperature=0.1 if self.config.enable_thinking else 0.0,
                     image_mode=self.config.vlm_image_mode,
                     max_image_dim=self.config.vlm_max_image_dim,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                    enable_thinking=self.config.enable_thinking,
+                    extra_body={"chat_template_kwargs": {"enable_thinking": self.config.enable_thinking}},
                 ),
                 fallback_backend=LocalMockSystem1Backend(),
             )
@@ -75,8 +77,29 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     temperature=0.1,
                     image_mode="multi_image",
                     max_image_dim=self.config.vlm_max_image_dim,
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
                 ),
-                fallback_backend=LocalMockSystem2Backend(),
+                fallback_backend=None,
+            )
+            system2_backend = s2_backend
+            self._owned_closables.append(s2_backend)
+        elif system2_backend is None and self.config.self_coach_system2 and isinstance(system1_backend, OpenAIVLMSystem1Backend):
+            # Never poison a real VLM with hardcoded LocalMockSystem2Backend ("gold orbs").
+            # Reuse the active S1 VLM endpoint as periodic self-coach System 2 when no separate S2 exists.
+            s2_backend = OpenAIVLMSystem2Backend(
+                VLMHTTPConfig(
+                    base_url=system1_backend.config.base_url,
+                    model=system1_backend.config.model,
+                    api_key=system1_backend.config.api_key,
+                    api_key_env=system1_backend.config.api_key_env,
+                    timeout_s=max(self.config.system2_timeout_s, system1_backend.config.timeout_s),
+                    max_tokens=384,
+                    temperature=0.1,
+                    image_mode="multi_image",
+                    max_image_dim=self.config.vlm_max_image_dim,
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                ),
+                fallback_backend=None,
             )
             system2_backend = s2_backend
             self._owned_closables.append(s2_backend)
@@ -98,6 +121,8 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             enable_thread=self.config.enable_async_thread,
         )
         self._force_splice_next: bool = False
+        self._last_s2_thumb: Any = None
+        self._last_s2_turn: int = 0
         self.system2.start()
 
     @classmethod
@@ -108,12 +133,15 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         system1_model: str = "Qwen/Qwen3.5-4B",
         system2_url: str | None = None,
         system2_model: str = "Qwen/Qwen3.6-35B-A3B",
-        image_mode: str = "motion_strip",
+        image_mode: str = "multi_image",
+        max_image_dim: int = 640,
         enable_async_thread: bool = True,
+        enable_thinking: bool = False,
+        self_coach_system2: bool = True,
         system1_api_key: str | None = None,
         system2_api_key: str | None = None,
-        system1_timeout_s: float = 2.5,
-        system2_timeout_s: float = 12.0,
+        system1_timeout_s: float = 15.0,
+        system2_timeout_s: float = 15.0,
     ) -> SplitReflexPlannerAgent:
         """Convenience constructor wiring live llama.cpp / vLLM / OpenAI endpoints."""
         cfg = Arch2Config(
@@ -121,6 +149,9 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             system2_model_id=system2_model,
             enable_async_thread=enable_async_thread,
             vlm_image_mode=image_mode,
+            vlm_max_image_dim=max_image_dim,
+            enable_thinking=enable_thinking,
+            self_coach_system2=self_coach_system2,
             system1_timeout_s=system1_timeout_s,
             system2_timeout_s=system2_timeout_s,
         )
@@ -130,8 +161,12 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 model=system1_model,
                 api_key=system1_api_key,
                 timeout_s=system1_timeout_s,
+                max_tokens=768 if enable_thinking else 384,
+                temperature=0.1 if enable_thinking else 0.0,
                 image_mode=image_mode,
-                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                max_image_dim=max_image_dim,
+                enable_thinking=enable_thinking,
+                extra_body={"chat_template_kwargs": {"enable_thinking": enable_thinking}},
             ),
             fallback_backend=LocalMockSystem1Backend(),
         )
@@ -144,8 +179,24 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     api_key=system2_api_key,
                     timeout_s=system2_timeout_s,
                     temperature=0.1,
+                    max_image_dim=max_image_dim,
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
                 ),
-                fallback_backend=LocalMockSystem2Backend(),
+                fallback_backend=None,
+            )
+        elif self_coach_system2:
+            # Self-coached single-server Arch 2: same local VLM refreshes Blackboard periodically
+            s2 = OpenAIVLMSystem2Backend(
+                VLMHTTPConfig(
+                    base_url=system1_url,
+                    model=system1_model,
+                    api_key=system1_api_key,
+                    timeout_s=max(system2_timeout_s, system1_timeout_s),
+                    temperature=0.1,
+                    max_image_dim=max_image_dim,
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                ),
+                fallback_backend=None,
             )
         agent = cls(config=cfg, system1_backend=s1, system2_backend=s2)
         agent._owned_closables.append(s1)
@@ -160,19 +211,50 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         self.system1.reset()
         self.system2.reset_game()
         self._force_splice_next = True
+        self._last_s2_thumb = None
+        self._last_s2_turn = 0
         self.system2.submit_observation(obs, urgent=True)
 
     def on_game_restarted(self, obs: Observation, tools: list[ToolSpec]) -> None:
         del tools
         self.rtc.reset()
         self._force_splice_next = True
+        self._last_s2_thumb = None
+        self._last_s2_turn = 0
         self.system2.submit_observation(obs, urgent=True)
+
+    def _scene_changed_significantly(self, obs: Observation) -> bool:
+        """Fast downsampled L1 check to detect menu->active / dialogue / game-over transitions."""
+        if not obs.image:
+            return False
+        try:
+            rgb = decode_image_bytes_to_rgb(obs.image)
+            thumb = rgb[::16, ::16, :].astype("float32")
+            if self._last_s2_thumb is None or self._last_s2_thumb.shape != thumb.shape:
+                self._last_s2_thumb = thumb
+                return True
+            diff = float(abs(thumb - self._last_s2_thumb).mean())
+            if diff >= 16.0:
+                self._last_s2_thumb = thumb
+                return True
+        except Exception:
+            return False
+        return False
 
     def decide(self, obs: Observation, tools: list[ToolSpec]) -> Action:
         refused_prev = bool(obs.last_action and obs.last_action.get("ok") is False)
-        self.system2.submit_observation(obs, urgent=refused_prev)
-        if not self.config.enable_async_thread and (self._game_turn == 1 or self._game_turn % 10 == 0):
-            self.system2.step_once_sync()
+        scene_shifted = (self._game_turn - self._last_s2_turn >= 2) and self._scene_changed_significantly(obs)
+        self.system2.submit_observation(obs, urgent=(refused_prev or scene_shifted))
+        if not self.config.enable_async_thread and (
+            self._game_turn == 1
+            or scene_shifted
+            or refused_prev
+            or (self._game_turn - self._last_s2_turn) >= 15
+        ):
+            if self.system2.step_once_sync():
+                self._last_s2_turn = self._game_turn
+                if self._last_s2_thumb is None:
+                    self._scene_changed_significantly(obs)
 
         force = self._force_splice_next or refused_prev
         self._force_splice_next = False
@@ -216,6 +298,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             "system2_stale_dropped": self.system2.stale_updates_dropped,
             "blackboard_version": snap.version,
             "blackboard_goal": snap.goal,
+            "last_thought": getattr(self.system1.last_prediction, "thought", "") or "",
             "rtc_chunks_emitted": self.rtc.chunks_emitted,
             "rtc_skips_emitted": self.rtc.skips_emitted,
         }

@@ -52,31 +52,40 @@ from gga_core.protocol_helpers import (
 )
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
 _VALID_BUTTONS = frozenset({"left", "middle", "right"})
 
 SYSTEM1_VLM_SYSTEM_PROMPT = (
-    "You are System 1 (fast 5 Hz visual reflex controller) for a Generalist Gaming Agent "
-    "under Kaggle GGA API v1.3. Output ONLY compact single-line JSON (no prose, no newlines, no markdown):\n"
-    '{"target_xy":[500,500],"steps":[{"keys":["ArrowRight"],"duration_ms":200}]}\n'
+    "You are an expert Generalist Gaming Agent playing a live browser game under Kaggle GGA API v1.3.\n"
+    "Read the Game Description, Controls, Strategic Plan, and screenshot carefully, then output ONLY a valid JSON object:\n"
+    '{"thought":"<1-2 concise sentences: screen state, player & target/hazard positions in [0..1000], and exact controls chosen>","target_xy":[500,500],"steps":[...]}\n'
     "Rules:\n"
-    "- target_xy and pointer x,y are integers in [0,1000] (0=left/top, 1000=right/bottom).\n"
-    "- Omit buttons/x/y on pure keyboard steps. When clicking/aiming, include buttons (from left/middle/right) AND both x and y.\n"
-    "- Max 8 keys per step; duration_ms integer in [0,2000] (usually 200).\n"
-    "- Return steps:[] ONLY when keeping the current in-flight program (skip) is optimal.\n"
+    "- Your `steps` MUST match your `thought`! If your thought says to press Space/Enter/ArrowRight/D/W, put them in `keys` — NEVER emit mouse `buttons` when a keyboard key is needed.\n"
+    "- TRUST THE CURRENT SCREENSHOT above any stale goal: if the character, platforms, arena, or score HUD is visible (no blocking Title overlay), the game is ALREADY ACTIVE — move, jump, aim, collect, and score!\n"
+    "- NEVER click Restart/Reset/Menu/Mute HUD buttons or press R/Escape unless GAME OVER / RETRY is explicitly shown.\n"
+    "- All coordinates (target_xy, x, y) are integers in [0,1000] (0=left/top, 1000=right/bottom) of the CURRENT frame.\n"
+    "- Output 2 to 4 steps per turn (200 ms each) for smooth motion. Examples:\n"
+    '  - Press Space to start/jump: [{"keys":["Space"],"duration_ms":200},{"duration_ms":100}]\n'
+    '  - Run right & jump (platformer): [{"keys":["ArrowRight"],"duration_ms":200},{"keys":["ArrowRight","Space"],"duration_ms":200},{"keys":["ArrowRight"],"duration_ms":200}]\n'
+    '  - Move + Aim + Shoot: [{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200},{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200}]\n'
+    '  - Click a visible button (only when clicking is needed): [{"buttons":["left"],"x":500,"y":600,"duration_ms":100},{"duration_ms":100}]\n'
+    "- Omit buttons/x/y on pure keyboard steps. When buttons is non-empty, ALWAYS include both x and y.\n"
 )
 
 SYSTEM2_VLM_SYSTEM_PROMPT = (
-    "You are System 2 (asynchronous strategic planner) for a Generalist Gaming Agent. "
-    "Inspect the game screenshot, brief, controls, and last action outcome, then output ONLY "
-    "a compact JSON object updating the Shared Blackboard B_t:\n"
+    "You are System 2 (strategic game coach) for a Generalist Gaming Agent. "
+    "Inspect the CURRENT screenshot, Game Description, Controls, and last action outcome, then output ONLY "
+    "a compact JSON object updating the Shared Blackboard B_t for THIS exact game:\n"
     "{\n"
-    '  "goal": "<concise current objective>",\n'
-    '  "subgoal_hierarchy": ["step_1", "step_2", "step_3"],\n'
-    '  "target_spec": "<visual target for System 1 to ground>",\n'
-    '  "key_map": {"move_left": "ArrowLeft", "move_right": "ArrowRight", '
-    '"move_up": "ArrowUp", "move_down": "ArrowDown", "action": "Space"},\n'
-    '  "reflect_notes": "<short tactical feedback or refusal recovery note>"\n'
+    '  "goal": "<concise immediate objective for what is CURRENTLY on screen>",\n'
+    '  "subgoal_hierarchy": ["immediate_step", "next_step", "scoring_loop"],\n'
+    '  "target_spec": "<exact visual button, enemy, collectible, or platform to move/aim toward>",\n'
+    '  "key_map": {"move_left": "<key>", "move_right": "<key>", "move_up": "<key>", "move_down": "<key>", "action": "<key_or_left_click>"},\n'
+    '  "reflect_notes": "<short tactical advice using exact controls from brief>"\n'
     "}\n"
+    "CRITICAL: Only say the game is on a menu/title screen if a literal Title/Start/Play overlay is blocking the game. "
+    "NEVER instruct System 1 to press Restart/R/Escape unless GAME OVER is visible. "
+    "If the playable character, arena, platforms, or HUD score are visible, the game is ALREADY ACTIVE — instruct System 1 to move, collect, dodge, aim, and score!\n"
     "Output ONLY valid JSON with no markdown fences."
 )
 
@@ -90,12 +99,13 @@ class VLMHTTPConfig:
     api_key: str | None = None
     api_key_env: str | None = None
     timeout_s: float = 3.0
-    max_tokens: int = 256
+    max_tokens: int = 384
     temperature: float = 0.0
-    image_mode: str = "motion_strip"  # "motion_strip" | "multi_image"
-    jpeg_quality: int = 80
-    max_image_dim: int = 768
+    image_mode: str = "multi_image"  # "multi_image" | "single_image" | "motion_strip"
+    jpeg_quality: int = 82
+    max_image_dim: int = 640
     strict_json_mode: bool = True
+    enable_thinking: bool = False
     extra_body: dict[str, Any] = field(default_factory=dict)
 
     def resolved_api_key(self) -> str:
@@ -140,15 +150,15 @@ def encode_frames_for_vlm(
     prev_frame_rgb: np.ndarray | None,
     curr_frame_rgb: np.ndarray,
     *,
-    image_mode: str = "motion_strip",
-    max_image_dim: int = 768,
-    jpeg_quality: int = 80,
+    image_mode: str = "multi_image",
+    max_image_dim: int = 640,
+    jpeg_quality: int = 82,
 ) -> list[dict[str, Any]]:
     """Build OpenAI vision `content` image blocks matching our training export format."""
     curr_small = _resize_rgb_if_needed(curr_frame_rgb, max_image_dim)
     curr_jpg = encode_rgb_to_image_bytes(curr_small, quality=jpeg_quality)
 
-    if prev_frame_rgb is None:
+    if prev_frame_rgb is None or image_mode == "single_image":
         return [{"type": "image_url", "image_url": {"url": _jpeg_data_url(curr_jpg)}}]
 
     prev_small = _resize_rgb_if_needed(prev_frame_rgb, max_image_dim)
@@ -165,8 +175,8 @@ def encode_frames_for_vlm(
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Robustly parse a JSON object from raw VLM text (handles fences & surrounding text)."""
-    text = (raw_text or "").strip()
+    """Robustly parse a JSON object from raw VLM text (handles <think>, fences & surrounding text)."""
+    text = _THINK_BLOCK_RE.sub("", raw_text or "").strip()
     if not text:
         raise ValueError("Empty VLM response")
     try:
@@ -207,13 +217,21 @@ def sanitize_predicted_steps(
     for item in raw_steps[: max(1, horizon_steps)]:
         if not isinstance(item, dict):
             continue
-        keys_in = item.get("keys") or []
-        keys = [str(k) for k in keys_in if isinstance(k, str) and k][:MAX_KEYS]
+        keys_in = item.get("keys")
+        if not keys_in and item.get("key"):
+            keys_in = [item["key"]]
+        if isinstance(keys_in, str):
+            keys_in = [keys_in]
+        keys = [str(k) for k in (keys_in or []) if isinstance(k, str) and k][:MAX_KEYS]
 
-        btns_in = item.get("buttons") or []
+        btns_in = item.get("buttons")
+        if not btns_in and item.get("button"):
+            btns_in = [item["button"]]
+        if isinstance(btns_in, str):
+            btns_in = [btns_in]
         buttons = [
             str(b).lower()
-            for b in btns_in
+            for b in (btns_in or [])
             if isinstance(b, str) and str(b).lower() in _VALID_BUTTONS
         ]
 
@@ -332,7 +350,7 @@ class OpenAICompatibleVLMClient:
                 {"role": "user", "content": content},
             ],
         }
-        if self.config.strict_json_mode:
+        if self.config.strict_json_mode and not self.config.enable_thinking:
             payload["response_format"] = {"type": "json_object"}
         if self.config.extra_body:
             payload.update(self.config.extra_body)
@@ -346,7 +364,7 @@ class OpenAICompatibleVLMClient:
         try:
             resp = self._client.post(url, json=payload, headers=headers)
             # Some local llama.cpp builds reject response_format json_object; retry once without it
-            if resp.status_code == 400 and self.config.strict_json_mode and "response_format" in payload:
+            if resp.status_code == 400 and "response_format" in payload:
                 payload_retry = {k: v for k, v in payload.items() if k != "response_format"}
                 resp = self._client.post(url, json=payload_retry, headers=headers)
             resp.raise_for_status()
@@ -364,7 +382,18 @@ class OpenAICompatibleVLMClient:
                 )
             else:
                 text = str(raw_content or "")
+            reasoning_parts: list[str] = []
+            rc = msg.get("reasoning_content")
+            if isinstance(rc, str) and rc.strip():
+                reasoning_parts.append(rc.strip())
+            for m in _THINK_BLOCK_RE.finditer(text):
+                if m.group(1).strip():
+                    reasoning_parts.append(m.group(1).strip())
             parsed = extract_json_object(text)
+            if reasoning_parts and not parsed.get("thought"):
+                parsed["_reasoning"] = " ".join(reasoning_parts)
+            elif reasoning_parts:
+                parsed["_reasoning"] = " ".join(reasoning_parts)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._lock:
                 self.requests_total += 1
@@ -412,6 +441,8 @@ class OpenAICompatibleVLMClient:
 class OpenAIVLMSystem1Backend:
     """Real OpenAI-compatible HTTP System 1 Reflex Actor for Arch 2 (`5 Hz` RTC)."""
 
+    accepts_obs_context: bool = True
+
     def __init__(
         self,
         config: VLMHTTPConfig,
@@ -433,25 +464,86 @@ class OpenAIVLMSystem1Backend:
         horizon_steps: int,
         viewport: tuple[int, int],
         tools: list[ToolSpec],
+        *,
+        obs_info: dict[str, Any] | None = None,
+        held: dict[str, Any] | None = None,
+        last_action: dict[str, Any] | None = None,
+        elapsed_s: float = 0.0,
+        stagnant_turns: int = 0,
     ) -> ReflexPrediction:
         vw, vh = viewport
+        info = obs_info or {}
+        desc = str(info.get("description") or "").strip()
+        controls = str(info.get("controls") or "").strip()
+        rem_s = info.get("remaining_s")
+        tool_names = ", ".join(t.name for t in tools) if tools else "sequence, click, drag, scroll, press_key, skip"
         mode_hint = (
             "Side-by-side motion strip [LEFT=previous frame I_{t-1} | RIGHT=current frame I_t]. "
             "Ground all coordinates inside the RIGHT (current) half in [0..1000]."
             if (prev_frame_rgb is not None and self.config.image_mode == "motion_strip")
-            else "Sequential frames (previous then current)."
+            else (
+                "Two full frames attached in order: Image 1 = previous frame, Image 2 = CURRENT frame. "
+                "Ground all coordinates on Image 2 (CURRENT frame) in [0..1000]."
+                if prev_frame_rgb is not None
+                else "Single CURRENT frame attached. Ground all coordinates in [0..1000]."
+            )
         )
-        user_text = (
-            f"Viewport: {vw}x{vh} (predict coords in [0..1000] normalized space)\n"
-            f"Image Layout: {mode_hint}\n"
-            f"Blackboard Goal: {blackboard.goal}\n"
-            f"Subgoals: {list(blackboard.subgoal_hierarchy)}\n"
-            f"Target Spec: {blackboard.target_spec}\n"
-            f"Key Map: {json.dumps(blackboard.key_map_dict())}\n"
-            f"Coach Notes: {blackboard.reflect_notes}\n"
-            f"Inflight Prefix (already queued for first d ticks): {json.dumps(list(inflight_prefix))}\n"
-            f"Predict up to {horizon_steps} official steps (200 ms cadence) as JSON."
+        lines = [
+            f"Viewport: {vw}x{vh} | Elapsed: {elapsed_s:.1f}s"
+            + (f" | Remaining: {float(rem_s):.0f}s" if isinstance(rem_s, (int, float)) else ""),
+            f"Image Layout: {mode_hint}",
+        ]
+        if desc:
+            lines.append(f"Game Description: {desc[:550]}")
+        if controls:
+            lines.append(f"Game Controls: {controls[:550]}")
+        lines.append(f"Available Official Tools: {tool_names}")
+        if blackboard.version > 0:
+            lines.append(f"Strategic Goal: {blackboard.goal}")
+            lines.append(f"Subgoals: {list(blackboard.subgoal_hierarchy)}")
+            lines.append(f"Visual Target Spec: {blackboard.target_spec}")
+            lines.append(f"Suggested Key Map: {json.dumps(blackboard.key_map_dict())}")
+            if blackboard.reflect_notes:
+                lines.append(f"Coach Notes: {blackboard.reflect_notes}")
+        if held:
+            held_norm: dict[str, Any] = {
+                "keys": list(held.get("keys") or []),
+                "buttons": list(held.get("buttons") or []),
+            }
+            ptr = held.get("pointer")
+            if isinstance(ptr, (list, tuple)) and len(ptr) >= 2 and ptr[0] is not None and ptr[1] is not None:
+                held_norm["pointer_1000"] = [
+                    max(0, min(1000, int(round(float(ptr[0]) * 1000.0 / max(vw - 1, 1))))),
+                    max(0, min(1000, int(round(float(ptr[1]) * 1000.0 / max(vh - 1, 1))))),
+                ]
+            lines.append(f"Currently Held Inputs: {json.dumps(held_norm)}")
+        if last_action:
+            la_brief = {
+                k: last_action[k]
+                for k in ("tool", "ok", "error", "notice")
+                if k in last_action
+            }
+            if la_brief:
+                lines.append(f"Last Action Outcome: {json.dumps(la_brief)}")
+        if inflight_prefix:
+            norm_prefix: list[dict[str, Any]] = []
+            for st_item in inflight_prefix:
+                copy_st = {k: v for k, v in st_item.items() if k in ("keys", "buttons", "duration_ms")}
+                if st_item.get("x") is not None and st_item.get("y") is not None:
+                    copy_st["x"] = max(0, min(1000, int(round(float(st_item["x"]) * 1000.0 / max(vw - 1, 1)))))
+                    copy_st["y"] = max(0, min(1000, int(round(float(st_item["y"]) * 1000.0 / max(vh - 1, 1)))))
+                norm_prefix.append(copy_st)
+            lines.append(f"Inflight Prefix ([0..1000]): {json.dumps(norm_prefix)}")
+        if stagnant_turns >= 2:
+            lines.append(
+                f"WARNING: Screen pixels have NOT changed for {stagnant_turns} turns! "
+                "Your previous action had ZERO effect. Try a COMPLETELY DIFFERENT input now "
+                "(e.g., if you clicked, press Space or ArrowRight/D/W; if you pressed a key, try another key or click the center)."
+            )
+        lines.append(
+            f"Respond with JSON containing `thought`, `target_xy` ([0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
         )
+        user_text = "\n".join(lines)
         image_blocks = encode_frames_for_vlm(
             prev_frame_rgb,
             curr_frame_rgb,
@@ -486,6 +578,7 @@ class OpenAIVLMSystem1Backend:
                         )
                 except (TypeError, ValueError):
                     target_xy = None
+            thought = str(data.get("thought") or data.get("_reasoning") or "").strip()[:360]
             if not steps:
                 steps = (make_sequence_step(duration_ms=TICK_INTERVAL_MS),)
             return ReflexPrediction(
@@ -494,6 +587,7 @@ class OpenAIVLMSystem1Backend:
                 confidence=float(data.get("confidence", 0.85))
                 if isinstance(data.get("confidence"), (int, float))
                 else 0.85,
+                thought=thought,
             )
         except Exception:
             self.fallback_count += 1
