@@ -424,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Pi model for QA auto-repair (default: vultr/deepseek-v4.1-flash-1214).",
     )
     parser.add_argument("--max-retries", type=int, default=2, help="Max QA auto-repair attempts per game.")
+    parser.add_argument("--run-timeout", type=float, default=480.0, help="Per-run Pi RPC timeout in seconds.")
     parser.add_argument("--max-usd", type=float, default=1.0, help="Hard USD spend cap for this batch session.")
     parser.add_argument("--max-total-usd", type=float, default=None, help="Optional global ledger USD cap.")
     parser.add_argument("--auto-promote-train", action="store_true", help="Auto-approve QA-passing games into train_games/.")
@@ -452,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Dark theme ratio: {dark_n}/{len(plans)} ({(100.0 * dark_n / max(1, len(plans))):.1f}% <= 20%)")
         return 0
 
-    pi = PiOrchestrator(catalog, spend_ledger=ledger)
+    pi = PiOrchestrator(catalog, spend_ledger=ledger, run_timeout_s=args.run_timeout)
     factory = BatchGameFactory(catalog, pi, spend_ledger=ledger)
     summary = factory.run_batch(
         count=args.count,

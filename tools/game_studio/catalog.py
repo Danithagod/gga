@@ -25,9 +25,23 @@ PERMISSIVE_EVAL_LICENSES: frozenset[str] = frozenset(
     {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "Unlicense"}
 )
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_PRIVILEGED_BRIEF_TOKEN_RE = re.compile(
+    r"__train_state__|player_xy|goal_xy|delta_score|studio_context|hidden rl hook",
+    re.IGNORECASE,
+)
 _BUNDLE_SKIP_PARTS = frozenset({".git", "__pycache__", "node_modules", ".DS_Store"})
 _MAX_BUNDLE_FILES = 2000
 _MAX_BUNDLE_BYTES = 64 * 1024 * 1024  # 64 MB safety cap
+
+
+def sanitize_public_brief_text(text: str) -> str:
+    """Strip any sentences mentioning hidden RL hooks from public game descriptions/controls."""
+    raw = (text or "").strip()
+    if not raw or not _PRIVILEGED_BRIEF_TOKEN_RE.search(raw):
+        return raw
+    parts = re.split(r"(?<=[.!?])\s+", raw)
+    kept = [p.strip() for p in parts if p.strip() and not _PRIVILEGED_BRIEF_TOKEN_RE.search(p)]
+    return " ".join(kept).strip()
 
 
 def sanitize_game_id(raw: str) -> str:
@@ -168,6 +182,7 @@ class StudioCatalog:
         self._entries_cache: dict[str, GameEntry] = {}
         self._official_cache: dict[str, GameEntry] | None = None
         self._cache_loaded = False
+        self._candidates_dir_mtime_ns: int = -1
         # Called with a game_id whenever its picture changes: new, edited, rolled back or resized.
         self.on_visual_change: Callable[[str], None] | None = None
 
@@ -177,7 +192,11 @@ class StudioCatalog:
 
     def _ensure_cache_loaded(self) -> None:
         with self._lock:
-            if self._cache_loaded:
+            try:
+                cur_mtime = self.candidates_dir.stat().st_mtime_ns
+            except OSError:
+                cur_mtime = -1
+            if self._cache_loaded and cur_mtime == self._candidates_dir_mtime_ns:
                 return
             loaded: dict[str, GameEntry] = {}
             for child in sorted(self.candidates_dir.iterdir()):
@@ -189,11 +208,13 @@ class StudioCatalog:
                     except Exception:
                         continue
             self._entries_cache = loaded
+            self._candidates_dir_mtime_ns = cur_mtime
             self._cache_loaded = True
 
     def invalidate_cache(self) -> None:
         with self._lock:
             self._cache_loaded = False
+            self._candidates_dir_mtime_ns = -1
             self._entries_cache.clear()
             self._official_cache = None
 
@@ -351,8 +372,8 @@ class StudioCatalog:
             status="pending",
             viewport=[int(viewport[0]), int(viewport[1])],
             full_viewport=bool(full_viewport),
-            description=description,
-            controls=controls,
+            description=sanitize_public_brief_text(description),
+            controls=sanitize_public_brief_text(controls),
             was_llm_modified=bool(was_llm_modified or source == "deepseek_factory"),
             read_only=False,
             current_revision=0,
@@ -719,9 +740,9 @@ class StudioCatalog:
             raise ValueError(f"Game '{game_id}' is read-only.")
         look = (list(entry.viewport), entry.full_viewport)
         if description is not None:
-            entry.description = description
+            entry.description = sanitize_public_brief_text(description)
         if controls is not None:
-            entry.controls = controls
+            entry.controls = sanitize_public_brief_text(controls)
         if genre is not None:
             entry.genre = genre
         if viewport is not None and len(viewport) == 2:

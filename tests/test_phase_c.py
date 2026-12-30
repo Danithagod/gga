@@ -527,3 +527,25 @@ def test_batch_factory_4axis_planner_repair_loop_and_spend_ledger(tmp_path: Path
     assert summary["stopped_by_budget"] is True
     assert Path(summary["report_path"]).is_file()
     assert ledger2.summary()["event_count"] >= 3
+
+
+def test_catalog_sanitizes_privileged_tokens_from_public_briefs(tmp_path: Path) -> None:
+    cat = StudioCatalog(
+        workspace_dir=tmp_path / "studio_ws",
+        train_games_dir=tmp_path / "train_games",
+        eval_games_dir=tmp_path / "eval_games",
+        seed_starters_if_empty=False,
+        include_official_samples=False,
+    )
+    entry = cat.create_game(
+        game_id="clean_brief_game",
+        title="Clean Brief Game",
+        genre="platformer",
+        html="<!doctype html><html><body><canvas></canvas></body></html>",
+        description="Jump across platforms. Hidden RL hook exposes player_xy and goal_xy.",
+        controls="Arrow keys to move, Space to jump. window.__TRAIN_STATE__.reset() resets cleanly.",
+    )
+    assert "__train_state__" not in entry.controls.lower()
+    assert "player_xy" not in entry.description.lower()
+    assert "Arrow keys to move, Space to jump." in entry.controls
+    assert "Jump across platforms." in entry.description

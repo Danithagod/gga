@@ -18,9 +18,9 @@ class Arch2Config:
     system1_vram_gb: float = 12.0
 
     # System 2 — Async Strategic Coach (0.2-0.5 Hz, ~22-60 GB VRAM)
-    system2_model_id: str = "Qwen/Qwen3.6-35B-A3B"
-    system2_alt_model_id: str = "google/gemma-4-26B-A4B-it"
-    system2_dense_alt_model_id: str = "Qwen/Qwen3.8-27B"
+    system2_model_id: str = "Qwen/Qwen4-35B-A3B"
+    system2_alt_model_id: str = "Qwen/Qwen3.6-35B-A3B"
+    system2_dense_alt_model_id: str = "google/gemma-4-26B-A4B-it"
     system2_vram_gb: float = 48.0
     max_total_vram_gb: float = 96.0  # Kaggle NVIDIA RTX Pro 6000
 

@@ -40,7 +40,7 @@ PI_GGA_SYSTEM_APPEND = """You are working inside a strictly scoped GGA Game Stud
 
 Files in your current working directory (your `cwd` IS already the game's `work/` folder — always pass bare filenames like `index.html`, `brief.json`, and `STUDIO_CONTEXT.md` to `read`/`edit`/`write`, never prefix with `work/` or `/`):
 - `index.html`: The complete, 100% offline, single-file HTML5 game you must create or edit.
-- `brief.json`: JSON metadata `{title, genre, viewport: [W, H], description, controls}` you may update when changing gameplay, title, controls, or viewport.
+- `brief.json`: JSON metadata `{title, genre, viewport: [W, H], description, controls}` shown to blind evaluation agents (`obs.info`). NEVER mention `window.__TRAIN_STATE__`, `player_xy`, `goal_xy`, `delta_score`, or internal RL hooks inside `brief.json`.
 - `STUDIO_CONTEXT.md`: Read-only snapshot of live telemetry, QA report, and console errors (do not rely on it at runtime).
 
 Mandatory GGA HTML5 engineering rules for `index.html`:

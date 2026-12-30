@@ -241,6 +241,7 @@ def benchmark_single_target(
 
     wall_s = round(time.perf_counter() - t0, 2)
     summary = safe.summary()
+    diag = agent.diagnostics()
     norm_score = compute_normalized_score(
         best_eval_score,
         scoring=target.get("scoring"),
@@ -265,7 +266,7 @@ def benchmark_single_target(
         "raw_score": best_eval_score,
         "normalized_score": norm_score,
         "tool_counts": tool_counts,
-        "diagnostics": summary.get("diagnostics", {}),
+        "diagnostics": diag,
         "error": error_msg,
     }
 

@@ -56,19 +56,13 @@ _VALID_BUTTONS = frozenset({"left", "middle", "right"})
 
 SYSTEM1_VLM_SYSTEM_PROMPT = (
     "You are System 1 (fast 5 Hz visual reflex controller) for a Generalist Gaming Agent "
-    "under Kaggle GGA API v1.3. Output ONLY a compact JSON object — no prose, no markdown:\n"
-    "{\n"
-    '  "target_xy": [x_0_1000, y_0_1000],\n'
-    '  "steps": [\n'
-    '    {"keys": ["ArrowRight"], "buttons": [], "x": 500, "y": 500, "duration_ms": 200}\n'
-    "  ]\n"
-    "}\n"
+    "under Kaggle GGA API v1.3. Output ONLY compact single-line JSON (no prose, no newlines, no markdown):\n"
+    '{"target_xy":[500,500],"steps":[{"keys":["ArrowRight"],"duration_ms":200}]}\n'
     "Rules:\n"
-    "- Coordinates x, y, and target_xy MUST be integers in [0, 1000] (0=left/top, 1000=right/bottom).\n"
-    "- Omit x and y unless clicking/moving the pointer; if present, include BOTH x and y.\n"
-    "- buttons items must be from ['left', 'middle', 'right']. Max 8 keys per step.\n"
-    "- duration_ms is an integer in [0, 2000] (typically 200 ms per step).\n"
-    "- Return `steps: []` ONLY when keeping the current in-flight program (`skip`) is optimal.\n"
+    "- target_xy and pointer x,y are integers in [0,1000] (0=left/top, 1000=right/bottom).\n"
+    "- Omit buttons/x/y on pure keyboard steps. When clicking/aiming, include buttons (from left/middle/right) AND both x and y.\n"
+    "- Max 8 keys per step; duration_ms integer in [0,2000] (usually 200).\n"
+    "- Return steps:[] ONLY when keeping the current in-flight program (skip) is optimal.\n"
 )
 
 SYSTEM2_VLM_SYSTEM_PROMPT = (
