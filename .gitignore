@@ -1,0 +1,69 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / UI vendor build dependencies (compiled bundle in static/vendor/ stays tracked)
+node_modules/
+package-lock.json
+
+# Documentation & Markdown files (kept locally, excluded from GitHub)
+docs/
+*.md
+
+# Environments, secrets, logs & temp files
+.env
+.env.*
+*.key
+*.pem
+*.secret
+*.log
+*.tmp
+*.bak
+
+# Checkpoints, datasets, recordings & local workspaces
+checkpoints/
+artifacts/
+runs/
+studio_workspace/
+generalist-gaming-agent/runs/
+data/
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.bin
+*.gguf
+*.mp4
+*.webm
+*.jsonl
+*.jsonl.gz
+*.parquet
+*.sqlite
+*.db
+
+# Generated/imported HTML5 games & local runtime manifests (keep eval_games/readers.py tracked)
+train_games/*
+eval_games/*
+!eval_games/readers.py
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Official Kaggle kit (unmodified download, ~740 MB) and its archive
+/generalist-gaming-agent/
+/generalist-gaming-agent.zip

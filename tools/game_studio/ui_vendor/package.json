@@ -1,0 +1,14 @@
+{
+  "name": "gga-game-studio-ui-vendor",
+  "private": true,
+  "description": "Builds static/vendor/studio-ui.{js,css}. Only needed to change the UI library version or its component list.",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --minify --format=iife --target=es2022 --legal-comments=none --outfile=../static/vendor/studio-ui.js && esbuild theme.css --bundle --minify --outfile=../static/vendor/studio-ui.css"
+  },
+  "devDependencies": {
+    "@awesome.me/webawesome": "3.16.0",
+    "dompurify": "3.5.2",
+    "esbuild": "0.28.2",
+    "marked": "18.4.5"
+  }
+}

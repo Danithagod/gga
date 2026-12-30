@@ -1,0 +1,11 @@
+# Adaption Labs AutoScientist Preset — Arch 2 System 1 SFT (Round 1)
+# Trains Qwen/Qwen3.5-4B LoRA on 50k-80k Pause-the-Clock oracle trajectories.
+# Exported LoRA (`adapter_model.safetensors`) deploys offline on Kaggle RTX Pro 6000.
+
+arch_target: "arch2_s1"
+base_model: "Qwen/Qwen3.5-4B"
+training_method: "instruction"
+processing_mode: "raw"
+embed_images_base64: true
+output_dir: "checkpoints/adaption/arch2_s1_sft"
+min_recommended_sft_rows: 1000

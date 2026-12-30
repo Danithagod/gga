@@ -1,0 +1,15 @@
+# Adaption Labs AutoScientist Preset — Arch 2 System 1 DAgger -> DPO Alignment (Round 2)
+# Uses live 20 FPS failure windows:
+#   chosen   = frontier oracle recovery action (qwen3.5-397b / deepseek-v4.1-flash-1017)
+#   rejected = failed S1_v1 action logged by FailureWindowDetector
+# Optionally set `warm_start` to your Round 1 SFT AutoScientist run ID.
+
+arch_target: "arch2_s1"
+base_model: "Qwen/Qwen3.5-4B"
+training_method: "alignment"
+alignment_dpo_fraction: 0.5
+processing_mode: "raw"
+warm_start: null
+embed_images_base64: true
+output_dir: "checkpoints/adaption/arch2_s1_dpo"
+min_recommended_dpo_pairs: 12000

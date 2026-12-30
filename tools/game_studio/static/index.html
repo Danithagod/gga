@@ -1,0 +1,2676 @@
+<!doctype html>
+<html lang="en" class="wa-dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="dark" />
+<title>GGA Game Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='13' height='13' rx='3.5' fill='%23ffb547'/%3E%3Crect x='9' y='9' width='13' height='13' rx='3.5' fill='%239db2ff'/%3E%3C/svg%3E" />
+<link rel="preload" href="/static/fonts/mona-sans.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/static/vendor/studio-ui.css" />
+<style>
+  /*
+   * GGA Game Studio
+   *
+   * The chrome is neutral so the game supplies the colour. Two hues carry the one
+   * decision this tool exists for: marigold is Train, periwinkle is Eval. Green and
+   * red only ever report a result. The stage is lit by the current game's own frames.
+   */
+  @font-face {
+    font-family: "Mona Sans";
+    src: url("/static/fonts/mona-sans.woff2") format("woff2");
+    font-weight: 200 900;
+    font-stretch: 75% 125%;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "Monaspace Neon";
+    src: url("/static/fonts/monaspace-neon.woff2") format("woff2");
+    font-weight: 200 800;
+    font-display: swap;
+  }
+
+  :root {
+    color-scheme: dark;
+
+    /* Surfaces */
+    --base: #252527;
+    --raised: #323235;
+    --raised-2: #3e3e42;
+    --well: #18181a;
+    --line: #3a3a3e;
+    --line-strong: #56565c;
+
+    /* Ink */
+    --text: #f4f3f0;
+    --text-2: #cfcecb;
+    --muted: #a3a2a4;
+
+    /* Destinations */
+    --train: #ffb547;
+    --train-ink: #2b1a00;
+    --train-soft: rgba(255, 181, 71, 0.15);
+    --eval: #9db2ff;
+    --eval-ink: #0d1638;
+    --eval-soft: rgba(157, 178, 255, 0.16);
+
+    /* Results */
+    --pass: #7ed6a5;
+    --pass-soft: rgba(126, 214, 165, 0.14);
+    --fail: #ff9185;
+    --fail-soft: rgba(255, 145, 133, 0.14);
+
+    --sans: "Mona Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --mono: "Monaspace Neon", "Cascadia Mono", Consolas, monospace;
+
+    /* Type scale */
+    --fs-xs: 12px;
+    --fs-sm: 13px;
+    --fs-md: 15px;
+    --fs-lg: 22px;
+    --fs-xl: 32px;
+
+    /* Radius falls with depth: stage, control, inset */
+    --r-stage: 16px;
+    --r-control: 9px;
+    --r-inset: 6px;
+
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --fast: 160ms;
+
+    --rail-l: clamp(272px, 20vw, 320px);
+    --rail-r: clamp(340px, 27vw, 440px);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+  html, body { margin: 0; height: 100%; }
+  body {
+    overflow: hidden;
+    background: var(--base);
+    color: var(--text);
+    font: 450 var(--fs-sm)/1.45 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3, p, dl, dd { margin: 0; }
+  svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  [hidden] { display: none !important; }
+
+  /* ── Controls ───────────────────────────────────────────────────────── */
+  :where(button) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--r-control);
+    background: var(--raised);
+    color: var(--text);
+    font: 550 var(--fs-sm)/1 var(--sans);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease), transform 90ms var(--ease);
+  }
+  :where(button:hover:not(:disabled)) { background: var(--raised-2); }
+  :where(button:active:not(:disabled)) { transform: scale(0.97); }
+  :where(button:disabled) { opacity: 0.45; cursor: not-allowed; }
+  .primary { background: var(--text); color: #1b1b1d; font-weight: 650; }
+  .primary:hover:not(:disabled) { background: #fff; }
+  .quiet { background: transparent; color: var(--text-2); }
+  .quiet:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+  .small { min-height: 26px; padding: 0 9px; font-size: var(--fs-xs); border-radius: 7px; }
+  .danger { color: var(--fail); }
+  .icon-only { width: 32px; padding: 0; }
+
+  :where(input, textarea) {
+    min-height: 32px;
+    min-width: 0;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--well);
+    color: var(--text);
+    font: 450 var(--fs-sm)/1.45 var(--sans);
+    transition: border-color var(--fast) var(--ease);
+  }
+  :where(textarea) { padding: 9px 11px; resize: vertical; }
+  :where(input, textarea):hover { border-color: var(--line-strong); }
+  input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+  input[type="number"]::-webkit-inner-spin-button { display: none; }
+  input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1) invert(1); }
+  :where(input, textarea):disabled { opacity: 0.6; cursor: not-allowed; }
+  input[type="file"] { padding: 6px; }
+  input[type="file"]::file-selector-button {
+    margin-right: 10px; padding: 4px 10px; border: 0; border-radius: var(--r-inset);
+    background: var(--raised-2); color: var(--text); font: 550 var(--fs-xs) var(--sans);
+  }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: var(--r-inset);
+    background: var(--raised);
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+    font-weight: 550;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .tag.pass { background: var(--pass-soft); color: var(--pass); }
+  .tag.fail { background: var(--fail-soft); color: var(--fail); }
+  .tag.train { background: var(--train-soft); color: var(--train); }
+  .tag.eval { background: var(--eval-soft); color: var(--eval); }
+
+  .bar { height: 5px; border-radius: 3px; background: var(--raised-2); overflow: hidden; position: relative; }
+  .bar > span { position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); border-radius: 3px; transition: transform 420ms var(--ease); }
+
+  /* ── Component library (Web Awesome) in the Studio's colours ─────────── */
+  :root.wa-dark {
+    --wa-font-family-body: var(--sans);
+    --wa-font-family-code: var(--mono);
+    --wa-font-size-3xs: 12px; --wa-font-size-2xs: 12px; --wa-font-size-xs: 12px;
+    --wa-font-size-s: 13px; --wa-font-size-m: 13px; --wa-font-size-l: 17px;
+    --wa-font-weight-body: 450; --wa-font-weight-semibold: 550; --wa-font-weight-bold: 650;
+    --wa-line-height-normal: 1.45;
+    --wa-color-surface-default: var(--base);
+    --wa-color-surface-raised: #303033;
+    --wa-color-surface-lowered: var(--well);
+    --wa-color-surface-border: var(--line-strong);
+    --wa-color-text-normal: var(--text);
+    --wa-color-text-quiet: var(--muted);
+    --wa-color-text-link: var(--text);
+    --wa-color-focus: var(--text);
+    --wa-focus-ring-width: 2px;
+    --wa-focus-ring-offset: 2px;
+    --wa-color-brand-fill-loud: var(--text); --wa-color-brand-on-loud: #1b1b1d;
+    --wa-color-brand-fill-normal: var(--raised-2); --wa-color-brand-on-normal: var(--text);
+    --wa-color-brand-fill-quiet: var(--raised); --wa-color-brand-on-quiet: var(--text);
+    --wa-color-neutral-fill-quiet: var(--raised); --wa-color-neutral-fill-normal: var(--raised-2);
+    --wa-color-neutral-on-quiet: var(--text-2); --wa-color-neutral-on-normal: var(--text);
+    --wa-color-danger-fill-quiet: var(--fail-soft); --wa-color-danger-fill-loud: var(--fail);
+    --wa-color-danger-on-quiet: var(--fail); --wa-color-danger-on-normal: var(--fail); --wa-color-danger-on-loud: #350b06;
+    --wa-color-success-fill-loud: var(--pass); --wa-color-success-on-quiet: var(--pass);
+    --wa-color-overlay-modal: rgba(14, 14, 16, 0.72);
+    --wa-form-control-background-color: var(--well);
+    --wa-form-control-border-color: var(--line);
+    --wa-form-control-border-radius: var(--r-control);
+    --wa-form-control-padding-inline: 11px;
+    --wa-form-control-padding-block: 0.65em;
+    --wa-form-control-height: 34px;
+    --wa-form-control-activated-color: var(--text);
+    --wa-panel-border-radius: 16px;
+    --wa-border-radius-s: 6px; --wa-border-radius-m: 9px; --wa-border-radius-l: 14px;
+    --wa-shadow-s: 0 4px 12px rgba(8, 8, 10, 0.35);
+    --wa-shadow-m: 0 14px 36px rgba(8, 8, 10, 0.5);
+    --wa-shadow-l: 0 30px 80px rgba(6, 6, 8, 0.6);
+    --wa-tooltip-border-radius: 7px; --wa-tooltip-font-size: 12px;
+  }
+  :is(wa-dialog, wa-tooltip, wa-toast):not(:defined) { display: none; }
+  wa-select { display: block; min-width: 0; }
+  wa-select::part(combobox) { min-height: 34px; transition: border-color var(--fast) var(--ease); }
+  wa-select:hover::part(combobox) { border-color: var(--line-strong); }
+  wa-select::part(display-input) { text-overflow: ellipsis; font-weight: 500; }
+  wa-select::part(listbox) { border-radius: 12px; border-color: var(--line-strong); background: #303033; box-shadow: var(--wa-shadow-m); padding: 6px; max-height: 340px; }
+  wa-option { border-radius: 8px; padding: 7px 10px 7px 6px; font-size: var(--fs-sm); }
+  wa-option:is(:hover, :focus, :state(current), :state(selected)) { background: var(--raised-2); color: var(--text); outline: none; }
+  wa-option small, wa-option [slot="end"], wa-dropdown-item [slot="details"] { color: var(--muted); font-size: var(--fs-xs); }
+  wa-option:hover small, wa-option:hover [slot="end"] { color: inherit; }
+  wa-dropdown::part(menu) { border-radius: 12px; border-color: var(--line-strong); background: #303033; box-shadow: var(--wa-shadow-m); padding: 6px; max-height: min(420px, 70dvh); overflow-y: auto; }
+  wa-dropdown-item { border-radius: 8px; font-size: var(--fs-sm); }
+  wa-dropdown h3 { padding: 6px 10px 4px; color: var(--muted); font-size: var(--fs-xs); font-weight: 550; }
+  wa-tooltip { --max-width: 260px; }
+  wa-switch { font-size: var(--fs-sm); --thumb-size: 12px; --height: 18px; --width: 32px; }
+  wa-dialog { --width: min(620px, calc(100vw - 32px)); --spacing: 24px; }
+  wa-dialog::part(dialog) { border: 1px solid var(--line); border-radius: 18px; background: var(--base); }
+  wa-dialog::part(title) { font-size: var(--fs-lg); font-weight: 780; font-stretch: 118%; letter-spacing: -0.015em; }
+  wa-dialog::part(body) { display: grid; gap: 18px; align-content: start; overflow-y: auto; overscroll-behavior: contain; padding-top: 10px; }
+  wa-dialog::part(footer) { border-top: 1px solid var(--line); padding-top: 16px; }
+  wa-dialog [slot="footer"] { flex: 1; }
+  wa-toast { --width: min(440px, 92vw); padding-bottom: 66px; } /* Clear of the decide bar */
+  wa-toast-item::part(toast-item) { border: 1px solid var(--line-strong); border-radius: 12px; background: #37373b; box-shadow: var(--wa-shadow-m); }
+  wa-toast-item span { overflow-wrap: anywhere; }
+  .toast-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+  /* ── Shell ──────────────────────────────────────────────────────────── */
+  .app {
+    display: grid;
+    grid-template: 58px minmax(0, 1fr) / var(--rail-l) minmax(0, 1fr) var(--rail-r);
+    grid-template-areas: "top top top" "queue stage inspect";
+    height: 100dvh;
+  }
+  .offline {
+    position: fixed; z-index: 20; left: 50%; top: 10px; translate: -50% 0; padding: 9px 16px;
+    border-radius: 10px; background: var(--fail); color: #350b06; font-weight: 600; box-shadow: var(--wa-shadow-m);
+  }
+
+  .topbar { grid-area: top; display: flex; align-items: center; gap: 28px; padding: 0 16px 0 20px; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 11px; width: calc(var(--rail-l) - 48px); flex: none; }
+  .brand svg { width: 26px; height: 26px; flex: none; }
+  .brand h1 { font-size: var(--fs-md); font-weight: 750; font-stretch: 116%; letter-spacing: -0.01em; white-space: nowrap; }
+  .meters { display: flex; gap: 26px; flex: 1; min-width: 0; }
+  .meter { display: grid; grid-template-columns: auto auto; align-items: baseline; gap: 5px 14px; width: 168px; }
+  .meter span:first-child { font-weight: 600; }
+  .meter b { justify-self: end; color: var(--muted); font-weight: 500; }
+  .meter b:empty::before { content: "\00a0"; } /* Holds the line until the count loads. */
+  .meter .bar { grid-column: 1 / -1; }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+  .run-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .ready .run-dot { background: var(--pass); }
+  .running .run-dot { background: var(--train); animation: breathe 1.5s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: 0.35; } }
+
+  /* ── Queue rail ─────────────────────────────────────────────────────── */
+  .queue { grid-area: queue; container: queue / inline-size; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .queue-top { padding: 6px 20px 16px; display: grid; gap: 10px; }
+  .queue-title { display: flex; align-items: baseline; justify-content: space-between; min-height: 24px; }
+  .queue-title h2 { font-size: var(--fs-md); font-weight: 680; }
+  .queue-title output { color: var(--muted); font-size: var(--fs-xs); }
+  .search { position: relative; }
+  .search svg { position: absolute; left: 12px; top: 10px; width: 14px; height: 14px; color: var(--muted); pointer-events: none; }
+  .search input { width: 100%; min-height: 34px; padding: 0 12px 0 35px; }
+
+  .vlist-viewport { flex: 1 1 0; min-height: 210px; overflow: hidden auto; overscroll-behavior: contain; padding: 0 12px; outline-offset: -2px; }
+  .vlist-spacer { position: relative; }
+  .vlist-window { position: absolute; inset: 0 0 auto; }
+  .q-item {
+    display: grid; grid-template-columns: 80px minmax(0, 1fr); align-items: center; gap: 12px;
+    height: 66px; margin-bottom: 4px; padding: 0 12px 0 8px; border-radius: 12px;
+    cursor: pointer; transition: background var(--fast) var(--ease);
+  }
+  .q-item:hover { background: rgba(255, 255, 255, 0.045); }
+  .q-item.selected { background: var(--raised); }
+  .thumb { position: relative; display: grid; place-items: center; width: 80px; height: 50px; border-radius: 8px; overflow: hidden; background: var(--well); color: var(--muted); }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .q-text { display: grid; gap: 4px; min-width: 0; }
+  .q-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .q-line > :last-child { flex: none; }
+  .q-line small { color: var(--muted); font-size: var(--fs-xs); }
+  .q-name, .q-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .q-name { font-weight: 600; color: var(--text); }
+  .q-sub { color: var(--muted); font-size: var(--fs-xs); }
+  .q-item.rejected .q-name { color: var(--muted); text-decoration: line-through; }
+
+  /* Shape as well as colour: ring = undecided, disc = checked, square = placed */
+  .mark { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--muted); }
+  .mark.qa_pass { background: var(--pass); border-color: var(--pass); }
+  .mark.qa_fail { background: var(--fail); border-color: var(--fail); }
+  .mark.train { background: var(--train); border-color: var(--train); border-radius: 2.5px; }
+  .mark.eval { background: var(--eval); border-color: var(--eval); border-radius: 2.5px; }
+  .mark.rejected { height: 0; border-width: 1.5px 0 0; border-radius: 0; }
+  .mark.official { border-style: dotted; }
+
+  .skeleton { background: var(--raised); border-radius: var(--r-inset); animation: breathe 1.5s ease-in-out infinite; }
+  .thumb > .skeleton { position: absolute; inset: 0; border-radius: 0; background: var(--raised-2); }
+  .q-item.loading { cursor: default; background: none; }
+  .q-item.loading .q-text .skeleton { height: 10px; }
+  .q-item.loading .q-text .skeleton + .skeleton { width: 55%; margin-top: 4px; }
+  .note { padding: 16px 8px; color: var(--muted); display: grid; gap: 12px; justify-items: start; }
+
+  .coverage { flex: 0 1 auto; min-height: 50px; max-height: 31%; display: flex; flex-direction: column; border-top: 1px solid var(--line); overflow: hidden; }
+  .coverage[open] { min-height: 150px; }
+  .coverage::details-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .coverage summary { flex: none; list-style: none; cursor: pointer; padding: 12px 20px 8px; outline-offset: -3px; }
+  .coverage summary::-webkit-details-marker { display: none; }
+  .cov-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 34px 46px; align-items: center; gap: 8px; }
+  .cov-row > :nth-child(n+3) { text-align: right; }
+  .coverage summary .cov-row { min-height: 26px; color: var(--muted); font-size: var(--fs-xs); }
+  .coverage summary h2 { grid-column: 1 / 3; display: flex; align-items: center; gap: 7px; color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+  .chev { width: 12px; height: 12px; transition: transform var(--fast) var(--ease); }
+  details:not([open]) > summary .chev, .collapsed .chev { transform: rotate(-90deg); }
+  .cov-list { padding: 0 12px 14px; }
+  .cov-list button {
+    width: 100%; min-height: 28px; padding: 0 8px; border-radius: 8px;
+    background: transparent; color: var(--text-2); font-size: var(--fs-xs); font-weight: 500; text-align: left;
+  }
+  .cov-list button:hover { background: rgba(255, 255, 255, 0.045); color: var(--text); }
+  .cov-list button[aria-pressed="true"] { background: var(--raised); color: var(--text); }
+  .cov-list button > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .cov-list button > span:last-child { color: var(--muted); }
+
+  /* ── Stage ──────────────────────────────────────────────────────────── */
+  .stage {
+    --muted: #bdbcbe;
+    grid-area: stage; container: stage / inline-size; position: relative; isolation: isolate;
+    display: flex; flex-direction: column; min-width: 0; min-height: 0; margin-bottom: 14px;
+    border-radius: var(--r-stage); background: var(--well); overflow: hidden;
+  }
+  .stage-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden auto; overscroll-behavior: contain; }
+  .ambient { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+  .ambient img {
+    position: absolute; inset: -12%; width: 124%; height: 124%; object-fit: cover;
+    filter: blur(56px) saturate(2.2) brightness(1.3); opacity: 0; transition: opacity 700ms var(--ease);
+  }
+  .ambient img.on { opacity: 0.6; }
+  .ambient::after { content: ""; position: absolute; inset: 0; background: rgba(24, 24, 26, 0.62); }
+
+  .stage-head { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 12px 14px 10px 18px; }
+  .title-block { flex: 1 1 220px; min-width: 0; display: grid; gap: 4px; }
+  .stage-head h2 {
+    font-size: var(--fs-lg); font-weight: 780; font-stretch: 122%; line-height: 1.2; letter-spacing: -0.015em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .title-meta { display: flex; align-items: center; gap: 4px 12px; color: var(--text-2); font-size: var(--fs-xs); overflow: hidden; white-space: nowrap; }
+  .title-meta > * { flex: none; }
+  .stage-tools { display: flex; align-items: center; gap: 4px; }
+  .stage-tools > * { flex: none; }
+  .stage button.glass { background: rgba(255, 255, 255, 0.09); }
+  .stage button.glass:hover:not(:disabled) { background: rgba(255, 255, 255, 0.17); }
+  .stage button.glass[aria-pressed="false"] { background: transparent; color: var(--muted); }
+  .stage-tools .gap { width: 8px; }
+  #navPos { min-width: 54px; text-align: center; color: var(--text-2); font-size: var(--fs-xs); }
+  #scaleBadge { color: var(--muted); }
+
+  .stage-wrap { flex: 1 1 0; min-height: 230px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .viewport-box { position: relative; flex: none; transform-origin: top left; background: #101012; box-shadow: 0 30px 80px rgba(8, 8, 10, 0.55); }
+  .viewport-box iframe { display: block; width: 100%; height: 100%; border: 0; background: #101012; }
+  .xy-hud { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .xy-hud g { stroke: currentColor; fill: none; }
+  .xy-hud .p { color: var(--pass); }
+  .xy-hud .g { color: var(--train); }
+  .xy-hud line { stroke-opacity: 0.32; }
+  .xy-hud text { fill: currentColor; stroke: rgba(12, 12, 14, 0.85); paint-order: stroke; font-family: var(--sans); font-weight: 600; }
+
+  .film { flex: none; padding: 8px 18px 4px; }
+  .film-head { display: flex; align-items: center; gap: 6px; min-height: 30px; }
+  #filmstripToggle { margin-left: -6px; padding: 0 6px; background: transparent; font-size: var(--fs-sm); }
+  #filmNote { flex: 1; min-width: 0; color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #filmNote.warn { color: var(--train); }
+  .film-grid {
+    --shot-h: clamp(130px, 21dvh, 260px);
+    display: grid; grid-template-columns: repeat(4, minmax(230px, 1fr)); gap: 12px; margin: 8px -6px 0; padding: 0 6px 8px;
+    overflow: auto hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity;
+  }
+  .collapsed .film-grid { display: none; }
+  .film-grid > .hint { grid-column: 1 / -1; padding: 0 6px 6px; }
+  .shot { margin: 0; min-width: 0; scroll-snap-align: start; }
+  .shot wa-lightbox-item { display: block; }
+  .shot wa-lightbox-item::part(trigger) { display: block; width: 100%; border-radius: 10px; }
+  .shot img, .shot .skeleton, .shot .empty {
+    display: grid; place-items: center; width: 100%; aspect-ratio: var(--ar, 1.6); max-height: var(--shot-h); object-fit: contain;
+    border-radius: 10px; background-color: rgba(10, 10, 12, 0.5); color: var(--muted); font-size: var(--fs-xs);
+  }
+  .shot img { transition: filter var(--fast) var(--ease); }
+  .shot wa-lightbox-item:hover img { filter: brightness(1.15); }
+  .shot.old img { opacity: 0.55; }
+  .shot figcaption { display: flex; justify-content: space-between; gap: 8px; padding-top: 6px; color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; }
+  .shot figcaption b { font-weight: 600; color: var(--text); }
+  .shot figcaption span { overflow: hidden; text-overflow: ellipsis; }
+
+  /* The decision: the only filled colour in the chrome */
+  .decide { flex: none; display: flex; align-items: center; gap: 6px; padding: 9px 14px 10px 18px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+  .decide > button { min-height: 30px; padding: 0 14px; flex: none; }
+  .decide > .place { min-width: 76px; font-weight: 700; }
+  #btnTrain:not(:disabled) { background: var(--train); color: var(--train-ink); }
+  #btnTrain:not(:disabled):hover { background: #ffc46c; }
+  #btnEval:not(:disabled) { background: var(--eval); color: var(--eval-ink); }
+  #btnEval:not(:disabled):hover { background: #b5c5ff; }
+  .decide > .place:disabled { background: rgba(255, 255, 255, 0.05); color: var(--faint, #7d7d84); opacity: 1; }
+  .decide > .place svg { width: 13px; height: 13px; stroke-width: 2.4; }
+  .decide > .place.on { opacity: 1; }
+  #btnTrain.on { background: var(--train-soft); color: var(--train); }
+  #btnEval.on { background: var(--eval-soft); color: var(--eval); }
+  #decideNote { flex: 1; min-width: 0; padding-left: 8px; color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ── Inspector ──────────────────────────────────────────────────────── */
+  .inspect { grid-area: inspect; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .tabs { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 0 14px 12px; padding: 3px; border-radius: 11px; background: var(--well); }
+  .tab { min-height: 30px; padding: 0 4px; border-radius: 8px; background: transparent; color: var(--muted); }
+  .tab:hover:not(.active) { background: transparent; color: var(--text); }
+  .tab.active { background: var(--raised-2); color: var(--text); }
+  .tab.flag::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--train); }
+  .tab.busy::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--train); animation: breathe 1.5s ease-in-out infinite; }
+
+  .tab-body { flex: 1; min-height: 0; display: none; flex-direction: column; gap: 12px; margin-top: -4px; padding: 4px 14px 14px; overflow: hidden auto; overscroll-behavior: contain; }
+  .tab-body.active { display: flex; }
+  .sec { display: grid; gap: 10px; min-width: 0; }
+  .box { flex: none; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: #2a2a2d; }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+  .sec-head h3 { font-size: var(--fs-md); font-weight: 680; }
+  .sec-head span:not(.tag) { color: var(--muted); font-size: var(--fs-xs); }
+
+  .rows { display: grid; }
+  .rows > * { padding: 9px 0; border-top: 1px solid var(--line); }
+  .rows > :first-child { border-top: 0; padding-top: 2px; }
+  .rows > :last-child { padding-bottom: 2px; }
+  .check { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 9px; }
+  .check svg { margin-top: 2px; color: var(--pass); stroke-width: 2; }
+  .check.bad svg { color: var(--fail); }
+  .check b { font-weight: 600; }
+  .check p { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+
+  .score { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: 18px; }
+  .score strong { display: block; font-size: var(--fs-xl); font-weight: 780; font-stretch: 118%; line-height: 1; letter-spacing: -0.02em; }
+  .score small { color: var(--muted); font-size: var(--fs-xs); }
+  .score svg { width: 100%; height: 44px; overflow: visible; }
+  .facts { display: grid; }
+  .facts > div { display: flex; justify-content: space-between; gap: 14px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .facts > div:first-child { border-top: 0; }
+  .facts dt { color: var(--muted); flex: none; max-width: 65%; overflow-wrap: anywhere; }
+  .facts dd { font-weight: 550; text-align: right; overflow-wrap: anywhere; }
+  .raw summary, .steps summary { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-xs); cursor: pointer; list-style: none; border-radius: 4px; }
+  .raw summary:hover, .steps summary:hover { color: var(--text); }
+  .raw summary::-webkit-details-marker, .steps summary::-webkit-details-marker { display: none; }
+
+  .codeish {
+    margin: 0; padding: 11px 12px; border-radius: 10px; background: var(--well); color: var(--text-2);
+    font: 400 var(--fs-xs)/1.6 var(--mono); overflow: auto; overscroll-behavior: contain;
+  }
+  .raw .codeish { margin-top: 8px; max-height: 260px; }
+  #errLog { max-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fail); }
+  #errLog.clean { padding: 0; background: none; color: var(--muted); font: inherit; }
+
+  .hint { color: var(--muted); max-width: 46ch; text-wrap: pretty; }
+
+  /* ── Agent ──────────────────────────────────────────────────────────── */
+  #tab-agent { overflow: hidden; }
+  .agent { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 16px; background: var(--well); overflow: hidden; }
+  .agent-head { flex: none; display: flex; align-items: center; gap: 11px; padding: 11px 14px; border-bottom: 1px solid var(--line); background: #2a2a2d; }
+  .avatar { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 9px; background: var(--raised-2); color: var(--text); }
+  .agent-head > div { flex: 1; min-width: 0; display: grid; gap: 1px; }
+  .agent-head b { font-weight: 680; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-head small { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-xs); }
+
+  .feed-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+  .feed { flex: 1; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 14px; padding: 16px 8px 18px 14px; outline-offset: -3px; }
+  .feed > * { flex: none; }
+  .jump { position: absolute; left: 50%; bottom: 12px; translate: -50% 0; min-height: 28px; border: 1px solid var(--line-strong); border-radius: 14px; background: #37373b; font-size: var(--fs-xs); box-shadow: var(--wa-shadow-s); }
+  .feed-empty { margin: auto 0; padding: 12px 6px; display: grid; gap: 14px; }
+  .feed-empty h3 { font-size: var(--fs-md); font-weight: 680; }
+  .ideas { display: grid; gap: 6px; }
+  .ideas button { min-height: 0; padding: 10px 12px; display: grid; justify-items: start; gap: 2px; border: 1px solid var(--line); border-radius: 11px; background: var(--base); text-align: left; white-space: normal; line-height: 1.35; }
+  .ideas button:hover { border-color: var(--line-strong); }
+  .ideas small { color: var(--muted); font-size: var(--fs-xs); font-weight: 450; }
+
+  .msg { min-width: 0; }
+  .msg.user { align-self: flex-end; max-width: 88%; display: grid; gap: 5px; justify-items: end; }
+  .bubble { padding: 9px 13px; border-radius: 14px 14px 5px 14px; background: var(--raised-2); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+  .bubble.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; padding-bottom: 0; border-bottom: 9px solid var(--raised-2); }
+  .msg-meta { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--fs-xs); }
+  .linklike { min-height: 0; padding: 0; background: none; color: var(--text-2); font-size: var(--fs-xs); font-weight: 550; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); }
+  .linklike:hover:not(:disabled) { background: none; color: var(--text); }
+
+  .card { border: 1px solid var(--line); border-radius: 14px; background: var(--base); overflow: hidden; }
+  .card > header { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); color: var(--muted); }
+  .card > header b { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+  .card > header .model { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card > .body { padding: 12px 13px; display: grid; gap: 11px; min-width: 0; }
+  .card > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 9px 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--fs-xs); }
+  .card > footer .push { margin-left: auto; }
+  .card.failed { border-color: rgba(255, 145, 133, 0.42); }
+  .card.live { border-color: rgba(255, 181, 71, 0.5); }
+
+  .md { min-width: 0; color: var(--text-2); line-height: 1.55; overflow-wrap: anywhere; }
+  .md > :first-child { margin-top: 0; }
+  .md > :last-child { margin-bottom: 0; }
+  .md :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 10px; }
+  .md :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 6px; color: var(--text); font-size: var(--fs-sm); font-weight: 680; }
+  .md :is(ul, ol) { padding-left: 18px; }
+  .md li { margin: 3px 0; }
+  .md li > p { margin: 0; }
+  .md strong { color: var(--text); font-weight: 650; }
+  .md code { padding: 1px 5px; border-radius: 5px; background: var(--raised); color: var(--text); font: 400 var(--fs-xs) var(--mono); }
+  .md pre { padding: 10px 12px; border-radius: 9px; background: var(--well); overflow: auto; max-height: 260px; }
+  .md pre code { padding: 0; background: none; color: var(--text-2); }
+  .md blockquote { padding-left: 12px; border-left: 2px solid var(--line-strong); }
+  .md table { display: block; overflow-x: auto; border-collapse: collapse; font-size: var(--fs-xs); }
+  .md :is(th, td) { padding: 5px 9px; border: 1px solid var(--line); text-align: left; }
+
+  .steps ol { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 1px; max-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
+  .steps li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 26px; color: var(--text-2); font-size: var(--fs-xs); }
+  .steps li svg { width: 13px; height: 13px; color: var(--pass); stroke-width: 2.2; }
+  .steps li.error svg { color: var(--fail); }
+  .steps li span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .steps li time { color: var(--muted); }
+  .spin { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-top-color: var(--train); border-radius: 50%; animation: spin 800ms linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .now { display: flex; align-items: center; gap: 9px; color: var(--text-2); }
+  .nudge { padding: 7px 11px; border-radius: 9px; background: var(--raised); color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+  .nudge b { color: var(--text); font-weight: 600; }
+
+  .composer { flex: none; border-top: 1px solid var(--line); background: #2a2a2d; padding: 12px 12px 10px; display: grid; gap: 9px; }
+  .composer > label { padding: 0 2px; color: var(--text-2); font-weight: 550; }
+  .composer textarea { width: 100%; min-height: 64px; max-height: 168px; padding: 10px 12px; border-radius: 11px; resize: none; field-sizing: content; overflow-y: auto; }
+  .composer-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .composer-row .push { margin-left: auto; }
+  .shot-chip { display: flex; align-items: center; gap: 10px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--well); color: var(--text-2); font-size: var(--fs-xs); }
+  .shot-chip img { width: 64px; height: 40px; object-fit: cover; border-radius: 6px; }
+  .shot-chip span { flex: 1; }
+  .engine { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .engine:not(.two-up) #agentModel { grid-column: 1 / -1; }
+  .engine wa-select::part(combobox) { min-height: 30px; padding-inline: 9px; background: var(--base); font-size: var(--fs-xs); }
+  .prov { color: var(--muted); font-size: var(--fs-xs); }
+  .prov.warn { color: var(--train); }
+
+  /* Code */
+  .code-bar { flex: none; display: flex; gap: 6px; }
+  .code-bar wa-select { flex: 1; }
+  .code-editor { flex: 1 0 260px; width: 100%; padding: 12px; border-radius: 12px; font: 400 var(--fs-xs)/1.6 var(--mono); color: var(--text-2); white-space: pre; resize: none; overflow: auto; overscroll-behavior: contain; }
+  .diff { max-height: 230px; }
+  .diff div { white-space: pre; }
+  .diff-add { color: var(--pass); }
+  .diff-del { color: var(--fail); }
+  .diff-hdr { color: var(--eval); }
+
+  /* Forms */
+  .field { display: grid; gap: 6px; align-content: start; min-width: 0; }
+  .field > label, .field > .label { color: var(--text-2); font-weight: 550; }
+  .field label .tag { margin-left: 6px; }
+  .field > :is(input, textarea, wa-select) { width: 100%; }
+  .field > input { min-height: 34px; }
+  .field > .hint { font-size: var(--fs-xs); }
+  .draft { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 8px 8px 12px; border-radius: var(--r-control); background: var(--train-soft); color: var(--train); font-size: var(--fs-xs); }
+  .draft button { flex: none; }
+  .save-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  #tab-brief .box { gap: 16px; }
+  .modal-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 100%; }
+  .form-error { flex: 1; color: var(--fail); overflow-wrap: anywhere; }
+  .stack { display: grid; gap: 14px; }
+
+  /* ── Adaptation ─────────────────────────────────────────────────────── */
+  @container queue (max-width: 285px) {
+    .cov-row { grid-template-columns: minmax(0, 1fr) 34px 46px; }
+    .cov-row > .bar { display: none; }
+    .coverage summary h2 { grid-column: 1; }
+    .cov-row > :nth-child(n+2) { text-align: right; }
+  }
+  @container stage (max-width: 800px) {
+    #scaleBadge { display: none; }
+  }
+  @container stage (max-width: 620px) {
+    .stage-tools { width: 100%; flex-wrap: wrap; }
+    .stage-tools .gap { flex: 1; }
+    #decideNote { display: none; }
+    .decide > button { flex: 1; padding: 0 8px; }
+  }
+  @media (max-width: 1180px) {
+    .meters { gap: 18px; }
+    .meter { width: 120px; }
+    .topbar { gap: 18px; }
+  }
+  @media (max-width: 1020px) {
+    body { overflow: auto; }
+    .app { height: auto; grid-template: auto / minmax(0, 1fr); grid-template-areas: "top" "stage" "inspect" "queue"; gap: 14px; }
+    .topbar { flex-wrap: wrap; gap: 12px 16px; padding: 12px 14px 0; }
+    .brand { width: auto; flex: 1; }
+    .meters { order: 3; flex-basis: 100%; }
+    .meter { flex: 1; width: auto; }
+    .stage { margin: 0 8px; }
+    .stage-scroll { overflow: visible; }
+    .stage-wrap { flex: none; height: min(62vw, 60vh); }
+    .tab-body { overflow: visible; }
+    #tab-agent { height: min(720px, 86dvh); }
+    .code-editor { min-height: 320px; }
+    .vlist-viewport { flex: none; height: 420px; }
+    .coverage { max-height: none; }
+  }
+  @media (max-width: 520px) {
+    #spendBtn .word { display: none; }
+    .top-actions { gap: 4px; flex-basis: 100%; min-width: 0; order: 2; }
+    .top-actions > * { flex: none; }
+    #piLiveBadge { flex: 0 1 auto; min-width: 0; } /* Its dropdown has no box of its own. */
+    #piLiveText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .top-actions button { padding-inline: 8px; }
+    .top-actions > :first-child { margin-right: auto; }
+    .two { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="offline" id="offline" role="alert" hidden>The Studio server is not responding. Trying again.</div>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="13" height="13" rx="3.5" fill="#ffb547"/><rect x="9" y="9" width="13" height="13" rx="3.5" fill="#9db2ff"/><path d="M9 15v-2.5A3.5 3.5 0 0 1 12.500 9H15v2.500A3.500 3.500 0 0 1 11.500 15z" fill="#252527"/></svg>
+      <h1>GGA Game Studio</h1>
+    </div>
+
+    <div class="meters">
+      <div class="meter">
+        <span>Train</span><b id="trainCount"></b>
+        <div class="bar"><span id="trainBar" style="background:var(--train)"></span></div>
+      </div>
+      <div class="meter">
+        <span>Eval</span><b id="evalCount"></b>
+        <div class="bar"><span id="evalBar" style="background:var(--eval)"></span></div>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <wa-dropdown id="runsMenu" placement="bottom-end">
+        <button slot="trigger" id="piLiveBadge" class="quiet"><span class="run-dot"></span><span id="piLiveText">Pi</span><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button>
+      </wa-dropdown>
+      <button id="spendBtn" class="quiet" onclick="openSpend()" hidden></button>
+      <button onclick="openModal('importModal')"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M2.500 11v2.500h11V11"/></svg>Import</button>
+      <button class="primary" onclick="openModal('genModal')"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>New game</button>
+    </div>
+  </header>
+
+  <aside class="queue" aria-label="Games">
+    <div class="queue-top">
+      <div class="queue-title"><h2>Games</h2><output id="searchCount" for="searchBox"></output></div>
+      <div class="search">
+        <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.500"/><path d="M10.500 10.500L14 14"/></svg>
+        <input id="searchBox" type="search" aria-label="Search games by name, genre or source" oninput="onSearchInput()" />
+      </div>
+      <wa-select id="statusFilter" aria-label="Show games by status"></wa-select>
+    </div>
+
+    <div class="vlist-viewport" id="vlistViewport" role="listbox" aria-label="Games" tabindex="0">
+      <div class="vlist-spacer" id="vlistSpacer"><div class="vlist-window" id="vlistWindow"></div></div>
+    </div>
+
+    <details class="coverage" id="coverage" open>
+      <summary>
+        <div class="cov-row">
+          <h2><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>Genres</h2>
+          <span>Train</span><span>Staged</span>
+        </div>
+      </summary>
+      <div class="cov-list" id="genreBars"></div>
+    </details>
+  </aside>
+
+  <main class="stage" aria-label="Current game">
+    <div class="ambient" id="ambient" aria-hidden="true"></div>
+    <div class="stage-scroll">
+      <div class="stage-head">
+        <div class="title-block">
+          <h2 id="hdrTitle">Loading games</h2>
+          <div class="title-meta">
+            <span id="hdrStatus" class="tag" hidden></span>
+            <span id="hdrGenre"></span>
+            <span id="hdrRev"></span>
+          </div>
+        </div>
+        <div class="stage-tools">
+          <button class="glass icon-only" id="prevBtn" onclick="stepSelection(-1)" aria-label="Previous game"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg></button>
+          <span id="navPos"></span>
+          <button class="glass icon-only" id="nextBtn" onclick="stepSelection(1)" aria-label="Next game"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg></button>
+          <span class="gap"></span>
+          <wa-dropdown id="vpMenu" placement="bottom-end">
+            <button slot="trigger" class="glass" id="vpBtn"><span id="hdrVp"></span><span id="scaleBadge"></span><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button>
+          </wa-dropdown>
+          <button class="glass icon-only" id="xyToggleBtn" aria-pressed="true" aria-label="Player and goal markers" onclick="toggleXYHud()"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.500"/><path d="M8 1.500v3M8 11.500v3M1.500 8h3M11.500 8h3"/></svg></button>
+          <button class="glass icon-only" id="snapBtn" onclick="snapCanvasToAgent()" aria-label="Send this frame to the agent"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.500V3.500A1.500 1.500 0 0 1 3.500 2h2M10.500 2h2A1.500 1.500 0 0 1 14 3.500v2M14 10.500v2a1.500 1.500 0 0 1-1.500 1.500h-2M5.500 14h-2A1.500 1.500 0 0 1 2 12.500v-2"/><circle cx="8" cy="8" r="2"/></svg></button>
+          <button class="glass icon-only" id="resetBtn" onclick="resetGameIframe()" aria-label="Restart the game"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.700-3.750L3 5.800M3 2.500v3.300h3.300"/></svg></button>
+          <button class="glass icon-only" id="popBtn" onclick="popoutNative()" aria-label="Open at full size in a new window"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.500 2.500h4v4M13.500 2.500L8 8M6.500 3.500h-3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/></svg></button>
+        </div>
+      </div>
+
+      <div class="stage-wrap" id="stageWrap">
+        <div class="viewport-box" id="viewportBox">
+          <iframe id="gameFrame" title="Game preview" sandbox="allow-scripts allow-same-origin allow-pointer-lock"></iframe>
+          <svg class="xy-hud" id="xyHud" aria-hidden="true"></svg>
+        </div>
+      </div>
+
+      <section class="film" id="filmstripPanel" aria-label="Check frames">
+        <div class="film-head">
+          <button class="quiet" id="filmstripToggle" aria-expanded="true" aria-controls="filmstripGrid" onclick="toggleFilmstrip()"><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>Check frames</button>
+          <span id="filmNote" role="status"></span>
+          <button class="glass small" id="snapActiveBtn" onclick="captureLiveFilmstrip()">Capture active</button>
+          <button class="glass small" id="verifyBtn" onclick="runVerify()">Run checks</button>
+        </div>
+        <wa-lightbox id="filmLightbox" label="Check frames" with-thumbnails loop><div class="film-grid" id="filmstripGrid"></div></wa-lightbox>
+      </section>
+    </div>
+
+    <div class="decide" role="group" aria-label="Decide where this game goes">
+      <button id="btnTrain" disabled class="place" onclick="triage('approve_train')">Train</button>
+      <button id="btnEval" disabled class="place" onclick="triage('approve_eval')">Eval</button>
+      <button id="btnReject" disabled class="glass" onclick="triage('reject')">Reject</button>
+      <button id="btnRepair" disabled class="glass" onclick="focusAgentInput()">Fix</button>
+      <span id="decideNote"></span>
+      <button id="unstageBtn" class="glass" onclick="restageGame()" hidden>Move back</button>
+    </div>
+  </main>
+
+  <aside class="inspect" aria-label="Inspector">
+    <div class="tabs" role="tablist" aria-label="Inspector">
+      <button class="tab active" role="tab" id="tabbtn-qa" aria-controls="tab-qa" aria-selected="true" data-tab="qa" onclick="switchTab('qa')">Checks</button>
+      <button class="tab" role="tab" id="tabbtn-agent" aria-controls="tab-agent" aria-selected="false" tabindex="-1" data-tab="agent" onclick="switchTab('agent')">Agent</button>
+      <button class="tab" role="tab" id="tabbtn-code" aria-controls="tab-code" aria-selected="false" tabindex="-1" data-tab="code" onclick="switchTab('code')">Code</button>
+      <button class="tab" role="tab" id="tabbtn-brief" aria-controls="tab-brief" aria-selected="false" tabindex="-1" data-tab="brief" onclick="switchTab('brief')">Brief</button>
+    </div>
+
+    <div class="tab-body active" id="tab-qa" role="tabpanel" aria-labelledby="tabbtn-qa">
+      <section class="sec box">
+        <div class="sec-head"><h3 id="qaVerdict">Checks</h3><span id="qaProfileBadge" class="tag" hidden></span></div>
+        <div class="rows" id="qaList"></div>
+      </section>
+
+      <section class="sec box">
+        <div class="sec-head"><h3>Live state</h3><span>5 times a second</span></div>
+        <p class="hint" id="liveEmpty"></p>
+        <div id="liveFacts" class="sec" hidden>
+          <div class="score">
+            <div><strong id="scoreNow"></strong><small>Score</small></div>
+            <svg id="sparkline" viewBox="0 0 320 44" preserveAspectRatio="none" role="img" aria-label="Score trend"></svg>
+          </div>
+          <dl class="facts" id="stateFacts"></dl>
+        </div>
+        <details class="raw" id="rawState" hidden>
+          <summary><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>Raw __TRAIN_STATE__</summary>
+          <pre class="codeish" id="liveStateJson"></pre>
+        </details>
+      </section>
+
+      <section class="sec box">
+        <div class="sec-head"><h3>Console errors</h3><button class="quiet small" id="clearErrBtn" onclick="clearConsoleErrors()" hidden>Clear</button></div>
+        <div class="codeish clean" id="errLog">No errors since this game loaded.</div>
+      </section>
+    </div>
+
+    <div class="tab-body" id="tab-agent" role="tabpanel" aria-labelledby="tabbtn-agent">
+      <section class="agent">
+        <header class="agent-head">
+          <span class="avatar"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.800l1.500 4.700L14.200 8l-4.700 1.500L8 14.200l-1.500-4.700L1.800 8l4.700-1.500z"/></svg></span>
+          <div><b id="agentTitle">Agent</b><small id="agentState"></small></div>
+          <button class="small" id="agentBack" onclick="leaveRun()" hidden>Back to game</button>
+        </header>
+        <div class="feed-wrap">
+          <div class="feed" id="chatFeed" tabindex="0" role="log" aria-label="Conversation with the agent"></div>
+          <button class="jump" id="jumpBtn" onclick="scrollFeed()" hidden>Latest<svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
+        </div>
+        <div class="composer" id="composer">
+          <label for="agentInput" id="composerLabel">What should the agent change?</label>
+          <textarea id="agentInput" rows="2"></textarea>
+          <div class="shot-chip" id="shotChip" hidden><img id="shotImg" alt="Captured frame" /><span>This frame goes with your message.</span><button class="quiet small" onclick="dropShot()">Remove</button></div>
+          <div class="composer-row">
+            <wa-dropdown id="ideasMenu" placement="top-start"><button slot="trigger" class="small">Ideas<svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button></wa-dropdown>
+            <wa-switch id="attachShot" checked>Send current frame</wa-switch>
+            <button class="small push" id="queueBtn" onclick="messageRun('follow-up')" hidden>Queue</button>
+            <button class="small primary" id="steerBtn" onclick="messageRun('steer')" hidden>Steer</button>
+            <button class="primary push" id="sendAgentBtn" onclick="sendAgentInstruction()">Run</button>
+          </div>
+          <div class="engine" id="engineRow">
+            <wa-select id="agentProvider" aria-label="Agent" placement="top"></wa-select>
+            <wa-select id="agentThinking" aria-label="Thinking level" placement="top"></wa-select>
+            <wa-select id="agentModel" onchange="S.modelPicks.agentModel = this.value" aria-label="Model" placement="top"></wa-select>
+          </div>
+          <p id="providerStatus" class="prov" hidden></p>
+        </div>
+      </section>
+    </div>
+
+    <div class="tab-body" id="tab-code" role="tabpanel" aria-labelledby="tabbtn-code">
+      <div class="code-bar">
+        <wa-select id="revSelect" aria-label="Version"></wa-select>
+        <button id="rollbackBtn" onclick="rollbackSelectedRev()">Roll back</button>
+        <button id="saveCodeBtn" class="primary" onclick="saveManualCode()">Save</button>
+      </div>
+      <div id="draftNote" class="draft" role="status" hidden><span id="draftText"></span><button class="small" onclick="discardDraft()">Discard edits</button></div>
+      <textarea id="codeEditor" oninput="onCodeInput()" class="code-editor" spellcheck="false" aria-label="Game source"></textarea>
+      <section class="sec box">
+        <div class="sec-head"><h3>Last change</h3><span id="diffMeta"></span></div>
+        <div class="codeish diff" id="diffView"></div>
+      </section>
+    </div>
+
+    <div class="tab-body" id="tab-brief" role="tabpanel" aria-labelledby="tabbtn-brief">
+      <div id="briefDraft" class="draft" role="status" hidden><span>Unsaved brief.</span><button class="small" onclick="discardBrief()">Discard edits</button></div>
+      <section class="sec box" id="briefForm">
+        <div class="field"><label for="briefTitle">Title</label><input id="briefTitle" type="text" /></div>
+        <div class="field"><span class="label" id="briefGenreLabel">Genre</span><wa-select id="briefGenre" aria-labelledby="briefGenreLabel"></wa-select></div>
+        <div class="field"><label for="briefDesc">Description, shown to the agent in obs.info</label><textarea id="briefDesc" rows="4"></textarea></div>
+        <div class="field"><label for="briefControls">Controls, shown to the agent in obs.info <span id="controlsMissing" class="tag train" hidden>Missing</span></label><textarea id="briefControls" rows="4"></textarea></div>
+        <div class="save-row"><wa-switch id="briefFullVp">Fills the viewport</wa-switch><button id="saveBriefBtn" class="primary" onclick="saveBrief()">Save brief</button></div>
+      </section>
+      <section class="sec box">
+        <div class="sec-head"><h3>About this game</h3><button id="deleteBtn" class="danger small" onclick="openDelete()">Delete game</button></div>
+        <dl class="facts" id="provenanceBox"></dl>
+      </section>
+    </div>
+  </aside>
+</div>
+
+<wa-tooltip for="prevBtn">Previous game</wa-tooltip>
+<wa-tooltip for="nextBtn">Next game</wa-tooltip>
+<wa-tooltip for="vpBtn">Game size in pixels, and how far the preview is scaled down</wa-tooltip>
+<wa-tooltip for="xyToggleBtn">Show or hide the player and goal positions</wa-tooltip>
+<wa-tooltip for="snapBtn">Capture this frame for your next message to the agent</wa-tooltip>
+<wa-tooltip for="resetBtn">Restart the game</wa-tooltip>
+<wa-tooltip for="popBtn">Open at full size in a new window</wa-tooltip>
+<wa-tooltip for="snapActiveBtn">Replace the Active frame with what is on screen now</wa-tooltip>
+<wa-tooltip for="verifyBtn" id="verifyTip">Play the game in a hidden browser, check it and take new frames</wa-tooltip>
+<wa-tooltip for="steerBtn">Pi reads this now and adjusts</wa-tooltip>
+<wa-tooltip for="queueBtn">Pi does this after the current work</wa-tooltip>
+
+<wa-dialog id="genModal" label="New game" light-dismiss>
+  <div class="field">
+    <label for="genPrompt">Design brief</label>
+    <textarea id="genPrompt" rows="6" aria-describedby="genPromptHelp"></textarea>
+    <p id="genPromptHelp" class="hint">Cover the mechanics, controls, look, scoring, hazards and how it gets harder.</p>
+  </div>
+  <div class="two">
+    <div class="field"><span class="label">Genre</span><wa-select id="genGenre" aria-label="Genre"></wa-select></div>
+    <div class="field"><span class="label">Viewport</span><wa-select id="genVp" aria-label="Viewport"></wa-select></div>
+    <div class="field"><span class="label">Agent</span><wa-select id="genProvider" aria-label="Agent"></wa-select></div>
+    <div class="field"><span class="label">Model</span><wa-select id="genModel" onchange="S.modelPicks.genModel = this.value" aria-label="Model"></wa-select></div>
+    <div class="field" id="genThinkingField"><span class="label">Thinking</span><wa-select id="genThinking" aria-label="Thinking level"></wa-select></div>
+    <div class="field"><label for="genId">Game ID (optional)</label><input id="genId" type="text" aria-describedby="genIdHelp" /><p id="genIdHelp" class="hint">Letters, numbers and underscores. Leave it empty to get one from the genre.</p></div>
+  </div>
+  <div slot="footer" class="modal-actions">
+    <p class="form-error" role="alert"></p>
+    <button class="quiet" onclick="closeModal('genModal')">Cancel</button>
+    <button class="primary" id="genSubmitBtn" onclick="submitGenerateGame()">Generate game</button>
+  </div>
+</wa-dialog>
+
+<wa-dialog id="importModal" label="Import a game" light-dismiss>
+  <div class="field"><span class="label">Format</span><wa-select id="impMode" aria-label="Format" value="single">
+    <wa-option value="single">Single .html file</wa-option>
+    <wa-option value="bundle_dir">Folder on this computer</wa-option>
+    <wa-option value="bundle_zip">.zip bundle</wa-option>
+  </wa-select></div>
+  <div id="impSingleFields" class="stack">
+    <div class="field"><label for="impFile">HTML file</label><input id="impFile" type="file" accept=".html,.htm" onchange="loadImportFile(event)" /></div>
+    <div class="field"><label for="impHtml">Or paste the source</label><textarea id="impHtml" class="codeish" rows="4"></textarea></div>
+  </div>
+  <div id="impBundleDirFields" class="stack" hidden>
+    <div class="field"><label for="impDirPath">Full path of the folder</label><input id="impDirPath" /></div>
+  </div>
+  <div id="impBundleZipFields" class="stack" hidden>
+    <div class="field"><label for="impZip">Zip file</label><input id="impZip" type="file" accept=".zip" onchange="loadImportZip(event)" /><p id="impZipMeta" class="hint">No zip selected.</p></div>
+  </div>
+  <div id="impEntryField" class="field" hidden><label for="impEntryRel">Entry page (optional, finds index.html by itself)</label><input id="impEntryRel" /></div>
+  <div class="two">
+    <div class="field"><label for="impId">Game ID</label><input id="impId" /></div>
+    <div class="field"><label for="impTitle">Title (optional)</label><input id="impTitle" /></div>
+    <div class="field"><span class="label">Genre</span><wa-select id="impGenre" aria-label="Genre"></wa-select></div>
+    <div class="field"><span class="label">Viewport</span><wa-select id="impVp" aria-label="Viewport"></wa-select></div>
+    <div class="field"><span class="label">Where it came from</span><wa-select id="impSource" aria-label="Where it came from" value="human_repo">
+      <wa-option value="human_repo" label="Human-made repo">Human-made repo<small slot="end">can go to eval</small></wa-option>
+      <wa-option value="hf_dataset" label="Hugging Face dataset">Hugging Face dataset<small slot="end">train only</small></wa-option>
+    </wa-select></div>
+    <div class="field"><span class="label">License</span><wa-select id="impLicense" aria-label="License" value="MIT">
+      <wa-option value="MIT">MIT</wa-option>
+      <wa-option value="Apache-2.0">Apache-2.0</wa-option>
+      <wa-option value="BSD-3-Clause">BSD-3-Clause</wa-option>
+      <wa-option value="CC0-1.0">CC0-1.0</wa-option>
+      <wa-option value="Unknown" label="Unknown">Unknown<small slot="end">train only</small></wa-option>
+    </wa-select></div>
+  </div>
+  <div class="field"><label for="impDesc">Description (optional)</label><textarea id="impDesc" rows="2"></textarea></div>
+  <div class="field"><label for="impControls">Controls (optional)</label><textarea id="impControls" rows="2"></textarea></div>
+  <div class="field"><label for="impScoreSel">Score element, CSS selector (optional)</label><input id="impScoreSel" /></div>
+  <div slot="footer" class="modal-actions">
+    <p class="form-error" role="alert"></p>
+    <button class="quiet" onclick="closeModal('importModal')">Cancel</button>
+    <button class="primary" id="impSubmitBtn" onclick="submitImportGame()">Import game</button>
+  </div>
+</wa-dialog>
+
+<wa-dialog id="vpModal" label="Custom viewport" light-dismiss style="--width: min(380px, calc(100vw - 32px))">
+  <div class="two">
+    <div class="field"><label for="customW">Width in pixels</label><input id="customW" type="number" min="160" max="4096" /></div>
+    <div class="field"><label for="customH">Height in pixels</label><input id="customH" type="number" min="160" max="4096" /></div>
+  </div>
+  <div slot="footer" class="modal-actions">
+    <p class="form-error" role="alert"></p>
+    <button class="quiet" onclick="closeModal('vpModal')">Cancel</button>
+    <button class="primary" onclick="applyCustomVp()">Apply</button>
+  </div>
+</wa-dialog>
+
+<wa-dialog id="spendModal" label="Pi spending" light-dismiss>
+  <dl class="facts" id="spendTotals"></dl>
+  <section class="sec"><h3>By model</h3><dl class="facts" id="spendModels"></dl></section>
+  <section class="sec"><h3>Latest runs</h3><dl class="facts" id="spendRuns"></dl></section>
+  <p class="hint">Adaption calls are not recorded here.</p>
+</wa-dialog>
+
+<wa-dialog id="deleteModal" label="Delete this game?" light-dismiss style="--width: min(460px, calc(100vw - 32px))">
+  <p id="deleteText"></p>
+  <div slot="footer" class="modal-actions">
+    <p class="form-error" role="alert"></p>
+    <button class="quiet" onclick="closeModal('deleteModal')">Keep it</button>
+    <button class="danger" id="deleteConfirmBtn" onclick="deleteGame()">Delete game</button>
+  </div>
+</wa-dialog>
+
+<wa-toast id="toasts" placement="bottom-center"></wa-toast>
+
+<script src="/static/vendor/studio-ui.js"></script>
+<script>
+const VLIST_ROW_H = 70;
+const VLIST_OVERSCAN = 6;
+const MAX_CONSOLE_ERRORS = 100;
+const MAX_SCORE_HISTORY = 60;
+const MAX_DIFF_LINES = 600;
+const CHAT_PAGE = 40;
+const STATUS_LABEL = {
+  pending: 'Pending', qa_pass: 'Checks passed', qa_fail: 'Checks failed',
+  train: 'In train set', eval: 'In eval set', rejected: 'Rejected', official: 'Official sample',
+};
+const STATUS_TONE = { qa_pass: 'pass', qa_fail: 'fail', rejected: 'fail', train: 'train', eval: 'eval' };
+const GENRE_LABEL = {
+  top_down_shooter: 'Top-down shooter', match_grid_puzzle: 'Match-grid puzzle', card_turn_based: 'Turn-based cards',
+};
+const GENRE_ICON = {
+  platformer: '<path d="M2 13.5h3.500v-3H9v-3h5M3 6.500c1-3 4-3.500 5.500-1.500"/>',
+  top_down_shooter: '<circle cx="8" cy="8" r="4.500"/><path d="M8 1.500V5M8 11v3.500M1.500 8H5M11 8h3.500"/>',
+  match_grid_puzzle: '<path d="M2.500 2.500h4.500v4.500H2.500zM9 2.500h4.500v4.500H9zM2.500 9h4.500v4.500H2.500z"/><circle cx="11.250" cy="11.250" r="2.250"/>',
+  idle_clicker: '<path d="M6.500 6.500l7 2.500-3 1.500-1.500 3zM5.500 1.500v2M1.500 5.500h2M2.700 2.700l1.300 1.300"/>',
+  racing: '<path d="M3.500 14.500v-13M3.500 2.500h9.500l-2 3 2 3H3.500"/>',
+  roguelike: '<path d="M3 14V7a5 5 0 0 1 10 0v7zM8 8.500v2"/>',
+  physics: '<path d="M1.500 13.500h13L1.500 7zM8 6.200a2.200 2.200 0 1 0 0-.01"/>',
+  tower_defense: '<path d="M3 14V2.500h2.200v2h1.700v-2h2.200v2h1.700v-2H13V14zM6.500 14v-3h3v3"/>',
+  card_turn_based: '<path d="M2 4.500l5.500-2 3.500 9.500-5.500 2zM10 3h3.500v9h-1.500"/>',
+  dodging_arcade: '<path d="M4 14.500c0-4 6-3 6-7V2M7 5l3-3 3 3"/><circle cx="4" cy="4.500" r="1.200"/><circle cx="12.500" cy="11" r="1.200"/>',
+};
+const EVAL_LOCK = {
+  'Locked: LLM-Modified': 'AI-edited', 'Locked: Synthetic / Starter': 'Synthetic or starter',
+  'Official Kaggle sample (read-only)': 'Official sample',
+};
+const SOURCE_LABEL = { mock: 'Mock demo agent', deepseek_factory: 'AI-generated' };
+const evalLock = (e) => EVAL_LOCK[e.eval_lock_reason] || String(e.eval_lock_reason || 'Locked').replace(/^Locked:\s*/, '');
+const icon = (paths) => `<svg class="i" viewBox="0 0 16 16" aria-hidden="true">${paths}</svg>`;
+const ICON_OK = icon('<path d="M3 8.500l3.200 3L13 4.500"/>');
+const ICON_BAD = icon('<path d="M4 4l8 8M12 4l-8 8"/>');
+const genreIcon = (g) => icon(GENRE_ICON[g] || '<path d="M6 2.500h4V6h3.500v4H10v3.500H6V10H2.500V6H6z"/>');
+const sentence = (s) => { const t = String(s || '').replaceAll('_', ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
+const genreLabel = (g) => GENRE_LABEL[g] || sentence(g);
+const PROVIDER_LABEL = { pi: 'Pi', adaption: 'Adaption', mock: 'Mock demo agent' };
+const VIEWPORTS = [['1600x1000', '1600 × 1000', 'Kaggle default'], ['1600x900', '1600 × 900', 'Wide'], ['640x640', '640 × 640', 'Square']];
+const THINKING = [['default', 'Default thinking'], ['off', 'No thinking'], ['minimal', 'Minimal thinking'], ['low', 'Low thinking'], ['medium', 'Medium thinking'], ['high', 'High thinking'], ['xhigh', 'Extra high thinking'], ['max', 'Maximum thinking']];
+const FRAME_SLOTS = [['probe_0_init.jpg', 'Init'], ['probe_1_opened.jpg', 'Opened'], ['probe_2_active.jpg', 'Active'], ['probe_3_reset.jpg', 'Reset']];
+const IDEAS = [
+  ['Add train state', 'Report score, phase and positions while playing', 'Inject a complete hidden window.__TRAIN_STATE__ with live score, delta_score, phase, game_over, accurate normalized player_xy and goal_xy, and deterministic reset().'],
+  ['Make it work offline', 'Remove outside links and fix console errors', 'Make this game 100% offline single-file HTML5: remove external CDN URLs, fix console errors, and keep exact viewport dimensions with zero scrollbars.'],
+  ['Write the brief', 'Draft the description and controls', 'Draft a concise GGA description and controls brief in brief.json and keep code clean.'],
+  ['Improve the feel', 'Better contrast, readable HUD, responsive input', 'Improve visual contrast, HUD readability, and responsive keyboard/mouse feel while preserving exact viewport dimensions.'],
+];
+
+const $ = (id) => document.getElementById(id);
+const isActive = (r) => r?.status === 'running' || r?.status === 'queued';
+
+const S = {
+  catalog: null,
+  filtered: [],
+  filter: 'all',
+  genre: null,
+  selectedId: null,
+  gameData: null,
+  activeTab: 'qa',
+  codeTabDirty: true,
+  vpW: 1600,
+  vpH: 1000,
+  xyHud: true,
+  liveState: null,
+  lastTelemetryHash: '',
+  lastXyKey: '',
+  scoreHistory: [],
+  consoleErrors: [],
+  pendingSnapshotResolve: null,
+  selectAbortCtrl: null,
+  searchTimer: null,
+  frameKey: '',         // Which game and version the preview is showing
+  filmstripCollapsed: false,
+  scale: 1,
+  listVersion: 0,
+  lastListKey: '',
+  ambientTimer: null,
+  drafts: new Map(),    // gameId -> { html, base }: code edits not saved yet, and the version they started from
+  briefDrafts: new Map(), // gameId -> brief fields not saved yet
+  shots: new Map(),     // gameId -> captured frame waiting for the next message
+  undoStack: [],        // { id, title, status } before each triage decision
+  verifying: new Set(), // Games whose checks the user started
+  piChecks: 0,
+  piRuns: [],
+  run: null,            // The Pi run streaming into the conversation
+  modelPicks: {},       // Models the user chose, by menu
+  runGone: new Set(),   // Runs whose end has been handled
+  focusRun: null,       // A run shown on its own because its game does not exist (yet)
+  runSource: null,
+  direct: new Map(),    // gameId -> { instruction, provider, model, since } for requests that do not stream
+  chatLimit: CHAT_PAGE,
+  pollTimer: null,
+  pollFails: 0,
+};
+
+/* The game on screen, once it has loaded. Null while another one is loading. */
+const loaded = () => (S.gameData?.entry.game_id === S.selectedId ? S.gameData : null);
+const editable = () => { const e = loaded()?.entry; return e && !e.read_only ? e : null; };
+const gameUrl = (id, path = '') => `/api/games/${encodeURIComponent(id)}${path}`;
+const post = (url, body) => api(url, { method: 'POST', body: body && JSON.stringify(body) });
+
+/* Games run on the other loopback name, so their scripts cannot reach into the Studio page. */
+const GAME_ORIGIN = (() => {
+  const other = { '127.0.0.1': 'localhost', localhost: '127.0.0.1' }[location.hostname];
+  return other ? `${location.protocol}//${other}${location.port ? ':' + location.port : ''}` : location.origin;
+})();
+const toGame = (msg) => $('gameFrame').contentWindow?.postMessage({ type: 'gga_studio_cmd', ...msg }, '*');
+
+function setHtml(el, html) { // Leaves the page alone when nothing changed, so scroll, focus and images stay put.
+  if (el._html === html) return false;
+  el._html = html;
+  el.innerHTML = html;
+  return true;
+}
+
+function setOptions(sel, options, value) {
+  const changed = setHtml(sel, options.map(([v, label, end]) =>
+    `<wa-option value="${escapeHtml(v)}" label="${escapeHtml(label)}">${escapeHtml(label)}${end === undefined ? '' : `<small slot="end">${escapeHtml(end)}</small>`}</wa-option>`).join(''));
+  if (changed) sel.cachedOptions = null; // Otherwise it knows only the old options until the next tick.
+  if (value !== undefined && sel.value !== String(value)) sel.value = String(value);
+}
+
+function toast(msg, isErr = false, action = null) {
+  const dlg = document.querySelector('wa-dialog[open] .form-error');
+  if (dlg) dlg.textContent = isErr ? msg : '';
+  if (dlg && isErr) return; // The form shows its own error, next to the button that caused it.
+  const item = document.createElement('wa-toast-item');
+  item.variant = isErr ? 'danger' : 'neutral';
+  item.duration = isErr || action ? 8000 : 4000;
+  const row = document.createElement('div');
+  row.className = 'toast-row';
+  const text = document.createElement('span');
+  text.textContent = msg;
+  row.append(text);
+  if (action) {
+    const btn = document.createElement('button');
+    btn.className = 'small';
+    btn.textContent = action.label;
+    btn.onclick = () => { item.hide?.(); action.run(); };
+    row.append(btn);
+  }
+  item.append(row);
+  const box = $('toasts');
+  // One message at a time, so toasts never pile up over the page. An unread error stays above the next one.
+  for (const old of [...box.children]) if (old.variant !== 'danger' || isErr) old.remove();
+  box.append(item);
+}
+
+function errorText(detail) {
+  if (!Array.isArray(detail)) return detail;
+  return detail.map(d => `${sentence((d.loc || []).at(-1))}: ${String(d.msg || '').toLowerCase()}`).join('. ');
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(errorText(data.detail) || `HTTP ${res.status}`);
+  return data;
+}
+
+async function init() {
+  const vport = $('vlistViewport');
+  vport.addEventListener('scroll', renderVirtualWindow, { passive: true });
+  new ResizeObserver(() => requestAnimationFrame(renderVirtualWindow)).observe(vport);
+  new ResizeObserver(() => requestAnimationFrame(fitViewport)).observe($('stageWrap'));
+
+  setOptions($('agentThinking'), THINKING, 'default');
+  setOptions($('genThinking'), THINKING, 'default');
+  setOptions($('genVp'), VIEWPORTS, '1600x1000');
+  setOptions($('impVp'), VIEWPORTS, '1600x1000');
+  setHtml($('ideasMenu'), $('ideasMenu').innerHTML + IDEAS.map(([label], i) => `<wa-dropdown-item value="${i}">${label}</wa-dropdown-item>`).join(''));
+
+  renderListSkeleton();
+  try {
+    await refreshCatalog();
+  } catch (err) {
+    renderListError(err);
+    return;
+  }
+  if (S.catalog.games.length && !S.selectedId) await selectGame(S.catalog.games[0].game_id);
+  await poll();
+  startPolling();
+  refreshSpend();
+  setInterval(tickClocks, 1000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopPolling();
+    else { poll(); startPolling(); }
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (S.drafts.size || S.briefDrafts.size) e.preventDefault(); // Ask before losing unsaved edits.
+  });
+  window.addEventListener('pagehide', () => { stopPolling(); S.runSource?.close(); });
+}
+
+function renderListSkeleton() {
+  $('vlistWindow').innerHTML = Array.from({ length: 8 }, () =>
+    '<div class="q-item loading"><div class="thumb"><div class="skeleton"></div></div><div class="q-text"><div class="skeleton"></div><div class="skeleton"></div></div></div>').join('');
+}
+
+function renderListError(err) {
+  $('hdrTitle').textContent = 'Games did not load';
+  $('vlistWindow').innerHTML =
+    `<div class="note"><span>${escapeHtml(err.message)}. Check that the Studio server is still running.</span><button onclick="location.reload()">Try again</button></div>`;
+}
+
+/* ── POLLING ────────────────────────────────────────────────────────── */
+function startPolling() { stopPolling(); S.pollTimer = setInterval(poll, 2000); }
+function stopPolling() { clearInterval(S.pollTimer); S.pollTimer = null; }
+
+async function poll() {
+  if (document.hidden || S.polling) return;
+  S.polling = true;
+  try {
+    const { runs } = await api('/api/pi/runs?limit=12&compact=true');
+    if (S.pollFails >= 2) await refreshCatalog(); // Back after an outage: anything may have changed.
+    S.pollFails = 0;
+    await onRuns(runs);
+    if (S.catalog.games.some(g => g.frames_state === 'capturing')) await refreshCatalog();
+  } catch (_) {
+    S.pollFails += 1;
+  } finally {
+    S.polling = false;
+    $('offline').hidden = S.pollFails < 2;
+  }
+}
+
+async function onRuns(runs) {
+  const before = new Map(S.piRuns.map(r => [r.run_id, r]));
+  const first = !S.runsSeen;
+  S.runsSeen = true;
+  S.piRuns = runs;
+  renderRunsMenu();
+  for (const r of runs) {
+    // Runs that ended without this page streaming them, for example ones started with pi_ctl.
+    const isNews = !first && !isActive(r) && (!before.has(r.run_id) || isActive(before.get(r.run_id)));
+    if (isNews && S.run?.run_id !== r.run_id && !S.runGone.has(r.run_id)) await onRunEnded(r);
+  }
+  syncRun();
+}
+
+async function refreshCatalog() {
+  const was = catalogRow(S.selectedId);
+  S.catalog = await api('/api/catalog');
+  S.listVersion += 1;
+  renderHeaderMeters();
+  renderStatusFilter();
+  recomputeFilteredGames();
+  renderGenreBars();
+  populateSelects();
+  const now = catalogRow(S.selectedId);
+  if (was && now && (was.thumb_url !== now.thumb_url || was.frames_state !== now.frames_state)) refreshFrames(S.selectedId);
+}
+const catalogRow = (id) => S.catalog?.games.find(g => g.game_id === id);
+
+/* New frames or check results for the game on screen, without restarting it. */
+async function refreshFrames(id) {
+  try {
+    const d = await api(gameUrl(id));
+    const cur = loaded();
+    if (cur?.entry.game_id !== id || d.entry.current_revision !== cur.entry.current_revision) return;
+    Object.assign(cur, { entry: d.entry, qa_report: d.qa_report, probe_urls: d.probe_urls, frames: d.frames });
+    renderHeader(d.entry);
+    renderQaChecks();
+    renderFilmstrip();
+    renderTriageBar();
+    lightStage(cur, cur.entry);
+  } catch (_) {} // The next poll asks again.
+}
+
+function populateSelects() {
+  const genres = (S.catalog.genres || []).map(g => [g, genreLabel(g)]);
+  for (const id of ['genGenre', 'impGenre']) setOptions($(id), genres, $(id).value || genres[0][0]);
+
+  const provs = Object.entries(S.catalog.providers || {}).filter(([, info]) => !info.test_only);
+  const best = (provs.find(([, info]) => info.configured || info.checking) || provs[0])[0];
+  const options = provs.map(([k, info]) => [k, PROVIDER_LABEL[k] || k, info.configured ? undefined : (info.checking ? 'checking' : 'needs setup')]);
+  for (const id of ['agentProvider', 'genProvider']) {
+    const sel = $(id);
+    setOptions(sel, options, sel.dataset.touched ? sel.value : best);
+  }
+  syncModels();
+  // Pi is looked up in the background, so ask again shortly until the answer is in.
+  if (S.catalog.providers.pi?.checking && S.piChecks < 30) {
+    S.piChecks += 1;
+    setTimeout(refreshProviders, 700);
+  }
+}
+
+async function refreshProviders() {
+  try {
+    S.catalog.providers = (await api('/api/catalog')).providers;
+    populateSelects();
+    renderRunsMenu();
+  } catch (_) {} // The next catalog refresh asks again.
+}
+
+function syncModels() {
+  for (const [provId, modelId] of [['agentProvider', 'agentModel'], ['genProvider', 'genModel']]) {
+    const info = S.catalog.providers[$(provId).value];
+    const sel = $(modelId);
+    const pick = S.modelPicks[modelId]; // Only a model the user chose is kept when the list changes.
+    setOptions(sel, info.models.map(m => [m, m === 'pi-default' ? 'Pi default model' : m]), info.models.includes(pick) ? pick : info.default_model);
+  }
+  const prov = $('agentProvider').value;
+  const info = S.catalog.providers[prov];
+  $('agentThinking').hidden = prov !== 'pi';
+  $('engineRow').classList.toggle('two-up', prov !== 'pi');
+  $('genThinkingField').hidden = $('genProvider').value !== 'pi';
+  const st = $('providerStatus');
+  const ok = info.configured || info.checking;
+  st.textContent = !ok ? `Not set up. ${prov === 'pi' ? info.note : `Configure ${info.env_var}`}, or choose another agent.` : (prov === 'pi' ? '' : `${info.note}.`);
+  st.hidden = !st.textContent || Boolean(currentRun());
+  st.classList.toggle('warn', !ok);
+}
+
+/* ── QUEUE ──────────────────────────────────────────────────────────── */
+function renderHeaderMeters() {
+  const c = S.catalog.coverage;
+  const put = (key, n, target) => {
+    $(`${key}Count`).textContent = `${n} / ${target}`;
+    $(`${key}Bar`).style.transform = `scaleX(${Math.min(1, n / target)})`;
+  };
+  put('train', c.counts.train, c.train_target);
+  put('eval', c.counts.eval, c.eval_target);
+}
+
+function renderStatusFilter() {
+  const c = S.catalog.coverage.counts;
+  setOptions($('statusFilter'), [
+    ['all', 'All games'], ['pending', 'Pending'], ['qa_pass', 'Checks passed'], ['qa_fail', 'Checks failed'],
+    ['train', 'In train set'], ['eval', 'In eval set'], ['rejected', 'Rejected'], ['official', 'Official samples'],
+  ].map(([k, label]) => [k, label, c[k] ?? 0]), S.filter);
+}
+
+function setFilter(f) {
+  S.filter = f;
+  renderStatusFilter();
+  recomputeFilteredGames();
+}
+
+function onSearchInput() {
+  clearTimeout(S.searchTimer);
+  S.searchTimer = setTimeout(recomputeFilteredGames, 75);
+}
+
+function recomputeFilteredGames() {
+  const all = S.catalog?.games || [];
+  const q = $('searchBox').value.trim().toLowerCase();
+  S.filtered = all.filter(g => (S.filter === 'all' || g.status === S.filter)
+    && (!S.genre || g.genre === S.genre)
+    && (!q || `${g.game_id} ${g.title} ${g.genre} ${genreLabel(g.genre)} ${g.source}`.toLowerCase().includes(q)));
+  S.listVersion += 1;
+  $('searchCount').textContent = S.filtered.length === all.length ? String(all.length) : `${S.filtered.length} of ${all.length}`;
+  updateNavPos();
+  renderVirtualWindow();
+}
+
+function updateNavPos() {
+  const idx = S.filtered.findIndex(g => g.game_id === S.selectedId);
+  $('navPos').textContent = `${idx >= 0 ? idx + 1 : 0} of ${S.filtered.length}`;
+}
+
+/* Only the rows on screen exist, so the queue stays smooth at 2,000+ games. */
+function renderVirtualWindow() {
+  if (!S.catalog) return;
+  const vport = $('vlistViewport');
+  const win = $('vlistWindow');
+  const total = S.filtered.length;
+
+  $('vlistSpacer').style.height = `${Math.max(total * VLIST_ROW_H, 48)}px`;
+  if (!total) {
+    win.style.transform = 'translateY(0px)';
+    S.lastListKey = '';
+    win.innerHTML = !S.catalog.games.length
+      ? `<div class="note"><span>No games yet.</span><button onclick="openModal('genModal')">New game</button></div>`
+      : `<div class="note"><span>No games match this search and filter.</span><button onclick="clearQueueFilters()">Show all games</button></div>`;
+    return;
+  }
+
+  const start = Math.max(0, Math.floor(vport.scrollTop / VLIST_ROW_H) - VLIST_OVERSCAN);
+  const end = Math.min(total, Math.ceil((vport.scrollTop + (vport.clientHeight || 420)) / VLIST_ROW_H) + VLIST_OVERSCAN);
+
+  // Scrolling inside the overscan changes nothing, so leave rows and thumbnails alone.
+  const key = `${start}|${end}|${S.selectedId}|${S.listVersion}`;
+  if (key === S.lastListKey) return;
+  S.lastListKey = key;
+
+  win.style.transform = `translateY(${start * VLIST_ROW_H}px)`;
+  const reuse = new Map([...win.children].filter(r => r._sig).map(r => [r._sig, r]));
+  const rows = [];
+  for (let i = start; i < end; i++) {
+    const g = S.filtered[i];
+    const selected = g.game_id === S.selectedId;
+    const status = STATUS_LABEL[g.status] || g.status;
+    const html = rowHtml(g);
+    const sig = g.game_id + html;
+    const row = reuse.get(sig) || document.createElement('div');
+    if (row._sig !== sig) { row._sig = sig; row.innerHTML = html; row.onclick = () => selectGame(g.game_id); }
+    row.className = `q-item ${g.status}${selected ? ' selected' : ''}`;
+    row.id = `q-${i}`;
+    row.title = `${g.game_id}\n${status}${g.frames_error ? `\nFrames failed: ${g.frames_error}` : ''}`;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(selected));
+    row.setAttribute('aria-posinset', i + 1);
+    row.setAttribute('aria-setsize', total);
+    row.setAttribute('aria-label', `${g.title || g.game_id}, ${genreLabel(g.genre)}, ${status}`);
+    if (selected) vport.setAttribute('aria-activedescendant', row.id);
+    rows.push(row);
+  }
+  win.replaceChildren(...rows);
+}
+
+function rowHtml(g) {
+  const rev = g.read_only ? '' : `${g.was_llm_modified ? 'AI ' : ''}v${g.current_revision}`;
+  const busy = g.frames_state === 'capturing';
+  const thumb = g.thumb_url ? `<img src="${escapeHtml(g.thumb_url)}" alt="" decoding="async" />` : (busy ? '<div class="skeleton"></div>' : genreIcon(g.genre));
+  return `<div class="thumb">${thumb}</div><div class="q-text">
+    <div class="q-line"><span class="q-name">${escapeHtml(g.title || g.game_id)}</span><span class="mark ${escapeHtml(g.status)}"></span></div>
+    <div class="q-line"><span class="q-sub">${escapeHtml(genreLabel(g.genre))}</span><small>${rev}</small></div></div>`;
+}
+
+function clearQueueFilters() {
+  $('searchBox').value = '';
+  S.genre = null;
+  renderGenreBars();
+  setFilter('all');
+}
+
+function filterGenre(genre) {
+  S.genre = S.genre === genre ? null : genre;
+  renderGenreBars();
+  recomputeFilteredGames();
+}
+
+function scrollSelectedIntoView() {
+  const idx = S.filtered.findIndex(g => g.game_id === S.selectedId);
+  if (idx < 0) return;
+  const vport = $('vlistViewport');
+  const top = idx * VLIST_ROW_H;
+  const bottom = top + VLIST_ROW_H;
+  if (top < vport.scrollTop) vport.scrollTop = top;
+  else if (bottom > vport.scrollTop + vport.clientHeight) vport.scrollTop = bottom - vport.clientHeight;
+}
+
+function renderGenreBars() {
+  const cov = S.catalog.coverage;
+  const target = cov.per_genre_target_train;
+  setHtml($('genreBars'), Object.keys(cov.per_genre_staged).map(g => {
+    const tr = cov.per_genre_train[g] || 0;
+    const st = cov.per_genre_staged[g] || 0;
+    return `<button class="cov-row" aria-pressed="${S.genre === g}" onclick="filterGenre('${escapeHtml(g)}')" title="${tr} of ${target} in the train set, ${st} staged. Click to show only this genre.">
+      <span>${escapeHtml(genreLabel(g))}</span>
+      <span class="bar"><span style="transform:scaleX(${Math.min(1, tr / target)});background:var(--train)"></span></span>
+      <span>${tr}</span><span>${st}</span>
+    </button>`;
+  }).join(''));
+}
+
+/* ── CURRENT GAME ───────────────────────────────────────────────────── */
+async function selectGame(gameId) {
+  S.selectAbortCtrl?.abort();
+  const ctrl = new AbortController();
+  S.selectAbortCtrl = ctrl;
+
+  if (S.selectedId !== gameId) {
+    S.selectedId = gameId;
+    S.gameData = null;
+    S.chatLimit = CHAT_PAGE;
+    renderLoading(catalogRow(gameId));
+  }
+  S.focusRun = null;
+  updateNavPos();
+  renderVirtualWindow();
+  scrollSelectedIntoView();
+
+  try {
+    const data = await api(gameUrl(gameId), { signal: ctrl.signal });
+    if (ctrl.signal.aborted || S.selectedId !== gameId) return;
+    S.gameData = data;
+    [S.vpW, S.vpH] = data.entry.viewport;
+    renderActiveGame();
+  } catch (err) {
+    if (err.name !== 'AbortError') toast(err.message, true);
+  }
+}
+/* After a change to one game: show it only if the user is still on that game. */
+const reselect = (id) => (S.selectedId === id && !S.focusRun ? selectGame(id) : undefined);
+
+/* What the queue already knows, with every action locked until the game itself has loaded. */
+function renderLoading(row) {
+  if (row) renderHeader(row);
+  S.frameKey = '';
+  $('gameFrame').src = 'about:blank';
+  resetLive();
+  setAmbient(null);
+  S.codeTabDirty = true;
+  $('codeEditor').value = '';
+  $('codeEditor').readOnly = true;
+  for (const id of ['qaList', 'filmstripGrid', 'provenanceBox', 'diffView', 'revSelect', 'chatFeed']) setHtml($(id), '');
+  $('qaVerdict').textContent = 'Checks';
+  $('qaProfileBadge').hidden = true;
+  $('filmNote').textContent = '';
+  renderBrief();
+  renderTriageBar();
+  renderDraftNote();
+  renderAgent();
+  renderLiveTelemetry(true);
+}
+
+function resetLive() {
+  S.liveState = null;
+  S.lastTelemetryHash = '';
+  S.lastXyKey = '';
+  S.scoreHistory = [];
+  S.consoleErrors = [];
+}
+
+function renderHeader(e) {
+  $('hdrTitle').textContent = e.title || e.game_id;
+  $('hdrTitle').title = e.game_id;
+  $('hdrGenre').textContent = genreLabel(e.genre);
+  $('hdrRev').textContent = e.read_only ? 'Read-only' : `v${e.current_revision}${e.was_llm_modified ? ', AI-edited' : ''}`;
+  const st = $('hdrStatus');
+  st.hidden = false;
+  st.textContent = STATUS_LABEL[e.status] || sentence(e.status);
+  st.className = `tag ${STATUS_TONE[e.status] || ''}`;
+}
+
+function renderActiveGame() {
+  const d = loaded();
+  if (!d) return;
+  const e = d.entry;
+  renderHeader(e);
+  renderVpMenu();
+
+  // Restart the game only when it changed, so saving a brief or placing it does not interrupt play.
+  const key = `${e.game_id}|${e.current_revision}|${e.full_viewport}|${e.viewport}`;
+  if (key !== S.frameKey) {
+    S.frameKey = key;
+    resetLive();
+    $('gameFrame').src = `${GAME_ORIGIN}/sandbox/${encodeURIComponent(e.game_id)}?rev=${e.current_revision}&t=${Date.now()}`;
+  }
+  fitViewport();
+  lightStage(d, e);
+
+  renderQaChecks();
+  renderFilmstrip();
+  renderBrief();
+  renderTriageBar();
+  renderDraftNote();
+  S.codeTabDirty = true;
+  if (S.activeTab === 'code') hydrateCodeAndDiff();
+  renderLiveTelemetry(true);
+  syncRun();
+  renderAgent();
+}
+
+/* The stage takes its light from the game: its best check frame, or one live frame if there is none. */
+function lightStage(d, e) {
+  clearTimeout(S.ambientTimer);
+  const files = Object.fromEntries((d.probe_urls || []).map(p => [p.file, p.url]));
+  const url = files['probe_2_active.jpg'] || files['probe_1_opened.jpg'] || files['probe_0_init.jpg'];
+  setAmbient(url || null);
+  if (!url && !e.read_only) S.ambientTimer = setTimeout(() => toGame({ cmd: 'snapshot', tag: `ambient:${e.game_id}` }), 1400);
+}
+
+function setAmbient(url) {
+  const box = $('ambient');
+  const current = box.querySelector('img.on');
+  if (current && url && current.getAttribute('src') === url) return;
+  for (const old of box.querySelectorAll('img')) {
+    old.classList.remove('on');
+    setTimeout(() => old.remove(), 750);
+  }
+  if (!url) return;
+  const img = new Image();
+  img.alt = '';
+  img.onload = () => requestAnimationFrame(() => img.classList.add('on'));
+  img.src = url;
+  box.append(img);
+}
+
+function fitViewport() {
+  const wrap = $('stageWrap');
+  const box = $('viewportBox');
+  const pad = 24;
+  const availW = Math.max(120, wrap.clientWidth - pad);
+  const availH = Math.max(120, wrap.clientHeight - pad);
+  const scale = Math.min(availW / S.vpW, availH / S.vpH, 1.0);
+  box.style.width = `${S.vpW}px`;
+  box.style.height = `${S.vpH}px`;
+  box.style.transform = `scale(${scale})`;
+  box.style.marginRight = `${S.vpW * scale - S.vpW}px`;
+  box.style.marginBottom = `${S.vpH * scale - S.vpH}px`;
+  $('scaleBadge').textContent = `${(scale * 100).toFixed(0)}%`;
+  // Markers are drawn in game pixels, sized in screen pixels, so they stay round and readable.
+  S.scale = scale;
+  S.lastXyKey = '';
+  $('xyHud').setAttribute('viewBox', `0 0 ${S.vpW} ${S.vpH}`);
+  renderXyHud();
+}
+
+function renderVpMenu() {
+  $('hdrVp').textContent = `${S.vpW} × ${S.vpH}`;
+  const cur = `${S.vpW}x${S.vpH}`;
+  const menu = $('vpMenu');
+  menu.querySelectorAll(':scope > :not([slot])').forEach(n => n.remove());
+  const known = VIEWPORTS.some(([v]) => v === cur);
+  menu.insertAdjacentHTML('beforeend', VIEWPORTS.map(([v, label, note]) =>
+    `<wa-dropdown-item type="checkbox" value="${v}"${v === cur ? ' checked' : ''}>${label}<span slot="details">${note}</span></wa-dropdown-item>`).join('')
+    + `<wa-dropdown-item type="checkbox" value="custom"${known ? '' : ' checked'}>Custom size</wa-dropdown-item>`);
+}
+
+async function setViewport(w, h) {
+  S.vpW = w; S.vpH = h;
+  renderVpMenu();
+  fitViewport();
+  const e = editable();
+  if (!e) return; // Samples keep their size; this only changes the preview.
+  try {
+    await post(gameUrl(e.game_id, '/brief'), { viewport: [w, h] });
+    toast(`Viewport saved as ${w} × ${h}.`);
+    await refreshCatalog();
+    await reselect(e.game_id);
+  } catch (err) { toast(err.message, true); }
+}
+
+function applyCustomVp() {
+  const [w, h] = ['customW', 'customH'].map(id => parseInt($(id).value, 10));
+  if (!(w >= 160 && h >= 160 && w <= 4096 && h <= 4096)) return toast('Enter a width and height from 160 to 4096.', true);
+  closeModal('vpModal');
+  setViewport(w, h);
+}
+
+function popoutNative() {
+  if (S.selectedId) window.open(`${GAME_ORIGIN}/sandbox/${encodeURIComponent(S.selectedId)}`, '_blank', `noopener,width=${S.vpW},height=${S.vpH}`);
+}
+
+function toggleXYHud() {
+  S.xyHud = !S.xyHud;
+  $('xyToggleBtn').setAttribute('aria-pressed', String(S.xyHud));
+  $('xyHud').style.display = S.xyHud ? 'block' : 'none';
+  if (S.xyHud) { S.lastXyKey = ''; renderXyHud(); }
+}
+
+function toggleFilmstrip() {
+  S.filmstripCollapsed = !S.filmstripCollapsed;
+  $('filmstripPanel').classList.toggle('collapsed', S.filmstripCollapsed);
+  $('filmstripToggle').setAttribute('aria-expanded', String(!S.filmstripCollapsed));
+  requestAnimationFrame(fitViewport);
+}
+
+function resetGameIframe() {
+  toGame({ cmd: 'reset' });
+  S.scoreHistory = [];
+  S.lastTelemetryHash = '';
+}
+
+function clearConsoleErrors() {
+  S.consoleErrors = [];
+  renderConsoleLog();
+}
+
+/* ── CHECKS AND FRAMES ──────────────────────────────────────────────── */
+function renderQaChecks() {
+  const { qa_report: qa, entry, frames } = loaded();
+  const prof = qa?.qa_profile || entry.qa_profile || 'train';
+  const badge = $('qaProfileBadge');
+  badge.hidden = entry.read_only;
+  badge.textContent = `${sentence(prof)} rules`;
+  badge.className = `tag ${prof === 'eval' ? 'eval' : 'train'}`;
+
+  const entries = Object.entries(qa?.checks || {});
+  if (!entries.length) {
+    $('qaVerdict').textContent = entry.read_only ? 'Official sample' : 'Not checked yet';
+    setHtml($('qaList'), `<p class="hint">${entry.read_only ? 'This is a Kaggle reference game. You can play it here, but not change or place it.' : 'Run checks to test this game offline at its exact viewport.'}</p>`);
+    return;
+  }
+  const full = String(qa.mode || '').startsWith('playwright');
+  const failed = entries.filter(([, v]) => !v.passed).length;
+  $('qaVerdict').textContent = failed ? `${failed} of ${entries.length} checks failed` : (full ? `All ${entries.length} checks passed` : 'Code checks passed');
+  const notes = [];
+  if (!full) notes.push(frames.frames_state === 'capturing' ? 'Only the code was checked so far. The game is being played in a hidden browser now.' : 'Only the code was checked. Run checks to play it in a hidden browser too.');
+  if (qa.note) notes.push(qa.note);
+  // Failures first: they are what needs reading.
+  entries.sort(([, a], [, b]) => Number(a.passed) - Number(b.passed));
+  setHtml($('qaList'), notes.map(n => `<p class="hint">${escapeHtml(n)}</p>`).join('') + entries.map(([k, v]) => `
+    <div class="check${v.passed ? '' : ' bad'}">
+      ${v.passed ? ICON_OK : ICON_BAD}
+      <div><b>${escapeHtml(sentence(k))}</b><p>${escapeHtml(v.detail || '')}</p></div>
+    </div>`).join(''));
+}
+
+function renderFilmstrip() {
+  const { probe_urls: urls, entry, frames } = loaded();
+  const byFile = Object.fromEntries((urls || []).map(p => [p.file, p.url]));
+  const probes = Object.fromEntries((frames.probes || []).map(p => [p.file, p]));
+  const busy = frames.frames_state === 'capturing' || S.verifying.has(entry.game_id);
+  const old = frames.revision != null && frames.revision !== entry.current_revision;
+  const some = FRAME_SLOTS.some(([f]) => byFile[f]);
+
+  const note = $('filmNote');
+  note.textContent = busy ? 'Taking new frames'
+    : frames.frames_state === 'failed' ? `Frames failed: ${frames.frames_error}`
+    : old ? `These show v${frames.revision}. The game is on v${entry.current_revision}.`
+    : frames.frames_state === 'stale' ? 'These show an earlier size or version.' : '';
+  note.title = note.textContent;
+  note.classList.toggle('warn', !busy && Boolean(note.textContent));
+  const btn = $('verifyBtn');
+  btn.disabled = busy;
+  btn.textContent = busy ? 'Checking' : (entry.read_only ? 'Retake frames' : 'Run checks');
+  $('verifyTip').textContent = entry.read_only ? 'Play this sample in a hidden browser and take new frames' : 'Play the game in a hidden browser, check it and take new frames';
+
+  const grid = $('filmstripGrid');
+  grid.style.setProperty('--ar', entry.viewport[0] / entry.viewport[1]);
+  if (!some && !busy) {
+    setHtml(grid, '<p class="hint">No frames yet. Run checks to see this game starting, opened, in play and reset.</p>');
+    return;
+  }
+  setHtml(grid, FRAME_SLOTS.map(([file, name]) => {
+    const p = probes[file];
+    const change = p && file !== FRAME_SLOTS[0][0] && Number.isFinite(p.delta_pct) ? `${p.delta_pct.toFixed(1)}% changed` : '';
+    const body = byFile[file]
+      ? `<wa-lightbox-item src="${escapeHtml(byFile[file])}" alt="${name} frame of ${escapeHtml(entry.title || entry.game_id)}" caption="${name}${change ? `, ${change}` : ''}"><img src="${escapeHtml(byFile[file])}" alt="${name} frame" decoding="async" /></wa-lightbox-item>`
+      : (busy ? '<div class="skeleton"></div>' : '<div class="empty">Not captured</div>');
+    return `<figure class="shot${old || busy ? ' old' : ''}">${body}<figcaption title="${escapeHtml(p?.label || name)}"><b>${name}</b><span>${change}</span></figcaption></figure>`;
+  }).join(''));
+}
+
+function renderXyHud() {
+  const svg = $('xyHud');
+  const st = S.liveState;
+  if (!S.xyHud || !st || (!st.player_xy && !st.goal_xy)) {
+    if (S.lastXyKey !== 'empty') { svg.innerHTML = ''; S.lastXyKey = 'empty'; }
+    return;
+  }
+  const key = `${st.player_xy}|${st.goal_xy}`;
+  if (key === S.lastXyKey) return;
+  S.lastXyKey = key;
+
+  const k = 1 / S.scale; // one screen pixel, in game pixels
+  const fmt = (n) => (Number.isFinite(Number(n)) ? Number(n).toFixed(3) : '0.000');
+  const marker = (cls, name, xy, above) => {
+    if (!Array.isArray(xy)) return '';
+    const x = (Number(xy[0]) || 0) * S.vpW, y = (Number(xy[1]) || 0) * S.vpH;
+    const flip = x > S.vpW - 170 * k;
+    const ty = Math.min(S.vpH - 8 * k, Math.max(16 * k, above ? y - 12 * k : y + 22 * k));
+    return `<g class="${cls}" stroke-width="${1.5 * k}">
+      <line x1="${x}" y1="0" x2="${x}" y2="${S.vpH}"/><line x1="0" y1="${y}" x2="${S.vpW}" y2="${y}"/>
+      <circle cx="${x}" cy="${y}" r="${7 * k}" stroke-width="${2 * k}"/>
+      <text x="${flip ? x - 12 * k : x + 12 * k}" y="${ty}" text-anchor="${flip ? 'end' : 'start'}" font-size="${12 * k}" stroke-width="${3 * k}">${name} ${fmt(xy[0])}, ${fmt(xy[1])}</text>
+    </g>`;
+  };
+  const parts = [marker('g', 'Goal', st.goal_xy, false), marker('p', 'Player', st.player_xy, true)];
+  svg.innerHTML = parts.join('');
+}
+
+function renderConsoleLog() {
+  const n = S.consoleErrors.length;
+  $('errLog').textContent = n ? S.consoleErrors.slice(-10).join('\n') : 'No errors since this game loaded.';
+  $('errLog').classList.toggle('clean', !n);
+  $('clearErrBtn').hidden = !n;
+}
+
+function renderLiveTelemetry(force = false) {
+  renderXyHud();
+  if (S.activeTab !== 'qa') return; // Skip off-screen DOM churn at 5 Hz
+
+  const st = S.liveState;
+  const hash = st ? `${st.score}|${st.delta_score}|${st.phase}|${st.game_over}|${st.player_xy}|${st.goal_xy}|${S.scoreHistory.length}` : 'none';
+  if (!force && hash === S.lastTelemetryHash) return;
+  S.lastTelemetryHash = hash;
+
+  $('rawState').hidden = !st;
+  $('liveStateJson').textContent = st ? JSON.stringify(st, null, 2) : '';
+  $('liveFacts').hidden = !st;
+  const empty = $('liveEmpty');
+  empty.hidden = Boolean(st);
+  if (!loaded()) empty.textContent = '';
+  else
+  if (!st) {
+    empty.textContent = S.gameData?.entry?.qa_profile === 'eval'
+      ? 'Untouched human and official games are not expected to report state.'
+      : 'This game is not reporting any state yet. Play it for a moment, or ask the agent to add train state.';
+  } else {
+    const xy = (p) => (Array.isArray(p) ? p.map(n => Number(n).toFixed(3)).join(', ') : 'Not reported');
+    $('scoreNow').textContent = Number(st.score).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    $('stateFacts').innerHTML = [
+      ['Phase', sentence(st.phase)],
+      ['Last change', `${st.delta_score > 0 ? '+' : ''}${st.delta_score}`],
+      ['Game over', st.game_over ? 'Yes' : 'No'],
+      ['Player position', xy(st.player_xy)],
+      ['Goal position', xy(st.goal_xy)],
+      ['Reset hook', st.has_reset ? 'Found' : 'Missing'],
+    ].map(([k, v]) => `<div><dt>${k}</dt><dd>${escapeHtml(v)}</dd></div>`).join('');
+
+    const hist = S.scoreHistory;
+    const min = Math.min(...hist), span = Math.max(1, Math.max(...hist) - min);
+    const pts = hist.length >= 2
+      ? hist.map((v, i) => `${((i / (hist.length - 1)) * 320).toFixed(1)},${(41 - ((v - min) / span) * 38).toFixed(1)}`).join(' ')
+      : '0,41 320,41';
+    $('sparkline').innerHTML = `<polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="${pts}" />`;
+  }
+  renderConsoleLog();
+}
+
+/* ── AGENT ──────────────────────────────────────────────────────────── */
+const ICON_CHEV = '<svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>';
+const seconds = (s) => (s < 60 ? `${Math.max(0, Math.round(s))} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`);
+function ago(ts) {
+  if (!ts) return '';
+  const s = Date.now() / 1000 - ts;
+  if (s < 60) return 'Just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ts * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+const clock = (ts) => `<time data-since="${ts}">${seconds(Date.now() / 1000 - ts)}</time>`;
+function tickClocks() {
+  for (const el of document.querySelectorAll('[data-since]')) el.textContent = seconds(Date.now() / 1000 - Number(el.dataset.since));
+}
+
+/* The Pi run the conversation is about: one shown on its own, or the active one of this game. */
+function currentRun() {
+  if (S.focusRun) return isActive(S.focusRun) ? S.focusRun : null;
+  return isActive(S.run) && S.run.game_id === S.selectedId ? S.run : null;
+}
+
+/* Everything in the Agent tab except the text streaming into the live card. */
+function renderAgent() {
+  const d = loaded();
+  const e = d?.entry;
+  const run = currentRun();
+  const direct = S.direct.get(S.selectedId);
+  const focus = S.focusRun;
+  const locked = !focus && (!e || e.read_only);
+
+  $('agentTitle').textContent = focus ? `New game: ${focus.game_id}` : (e ? (e.title || e.game_id) : 'Agent');
+  $('agentBack').hidden = !focus;
+  const busy = run || (!focus && direct);
+  setHtml($('agentState'), busy
+    ? `<span class="running"><span class="run-dot" style="display:block"></span></span>${run?.status === 'queued' ? 'Waiting for a free slot' : `Working for ${clock(run ? run.started_at : direct.since)}`}`
+    : (locked ? (e ? 'Read-only sample' : '') : (focus ? sentence(focus.status) : 'Ready')));
+  $('tabbtn-agent').classList.toggle('busy', Boolean(busy));
+
+  // Composer: a new request, or a message to the run that is working.
+  $('composer').hidden = locked || Boolean(focus && !run);
+  $('composerLabel').textContent = run ? 'Message to Pi while it works' : 'What should the agent change?';
+  for (const id of ['queueBtn', 'steerBtn']) $(id).hidden = !run;
+  for (const id of ['sendAgentBtn', 'ideasMenu', 'engineRow']) $(id).hidden = Boolean(run);
+  const shot = !run && S.shots.get(S.selectedId);
+  $('shotChip').hidden = !shot;
+  if (shot) $('shotImg').src = shot;
+  $('attachShot').hidden = Boolean(run || shot);
+  $('sendAgentBtn').disabled = Boolean(direct);
+  if (S.catalog) syncModels();
+
+  const feed = $('chatFeed');
+  const stick = feed._for !== (focus?.run_id || S.selectedId) || atBottom(feed);
+  feed._for = focus?.run_id || S.selectedId;
+  const changed = setHtml(feed, focus ? focusHtml(focus) : feedHtml(d, run, direct));
+  if (changed && run) renderLiveText();
+  if (stick) scrollFeed();
+  else updateJump();
+}
+
+function feedHtml(d, run, direct) {
+  if (!d) return '';
+  if (d.entry.read_only) return '<div class="feed-empty"><h3>Official samples are read-only</h3><p class="hint">You can play this game and look at its frames. To work on a game with the agent, choose one of yours or create a new one.</p></div>';
+  const all = d.chat_history || [];
+  const shown = all.slice(-S.chatLimit);
+  let html = shown.map((m, i) => (m.role === 'user' ? userHtml(m.content, m.timestamp, m.meta?.had_screenshot) : replyHtml(m, all[all.length - shown.length + i - 1]))).join('');
+  if (all.length > shown.length) html = `<button class="small" style="align-self:center" onclick="showEarlier()">Show ${Math.min(CHAT_PAGE, all.length - shown.length)} earlier messages</button>${html}`;
+  if (run) {
+    if (!all.some(m => m.role === 'user' && m.meta?.run_id === run.run_id)) html += userHtml(run.instruction, run.started_at);
+    html += liveHtml(run);
+  } else if (direct) {
+    html += userHtml(direct.instruction, direct.since) + `<article class="msg card live"><header><b>${PROVIDER_LABEL[direct.provider] || escapeHtml(direct.provider)}</b><span class="model">${escapeHtml(direct.model)}</span>${clock(direct.since)}</header><div class="body"><div class="now"><span class="spin"></span>Working. The answer arrives in one piece.</div></div></article>`;
+  }
+  return html || `<div class="feed-empty"><div class="sec"><h3>Change this game by asking</h3><p class="hint">Describe a fix, a new mechanic or a better look. Every change is saved as a new version that you can roll back.</p></div><div class="ideas">${IDEAS.map(([label, note], i) => `<button onclick="useIdea(${i})">${label}<small>${note}</small></button>`).join('')}</div></div>`;
+}
+
+function focusHtml(run) {
+  const bubble = userHtml(run.instruction, run.started_at);
+  if (isActive(run)) return bubble + liveHtml(run);
+  return `${bubble}<article class="msg card failed"><header><b>Pi</b><span class="model">${escapeHtml(modelName(run))}</span><span class="tag fail">${run.status === 'aborted' ? 'Stopped' : 'Failed'}</span></header>
+    <div class="body">${run.assistant_text ? `<div class="md">${StudioUI.markdown(run.assistant_text)}</div>` : ''}<p>${escapeHtml(run.error || 'The game was not created.')}</p>${stepsHtml(run.tool_calls, false)}</div>
+    <footer><span>${ago(run.finished_at)}</span><button class="small push" onclick="retryGenerate()">Try again</button></footer></article>`;
+}
+
+function userHtml(text, ts, hadShot) {
+  const clean = String(text || '').replace(/^\[Pi Generate [^\]]*\]\s*/, '');
+  const long = clean.length > 420 || clean.split('\n').length > 7;
+  return `<article class="msg user"><div class="bubble${long ? ' clamp' : ''}">${escapeHtml(clean)}</div><div class="msg-meta">${long ? '<button class="linklike" onclick="toggleClamp(this)">Show all</button>' : ''}${hadShot ? '<span>With a frame</span>' : ''}<span>${ago(ts)}</span></div></article>`;
+}
+function toggleClamp(btn) {
+  btn.textContent = btn.closest('.msg').querySelector('.bubble').classList.toggle('clamp') ? 'Show all' : 'Show less';
+}
+
+function replyHtml(m, prev) {
+  const meta = m.meta || {};
+  const bad = meta.status === 'failed' || meta.status === 'aborted';
+  const who = PROVIDER_LABEL[meta.provider] || meta.provider || 'Agent';
+  const model = String(meta.model || '').replace(/^pi:/, '');
+  const steps = (meta.tool_calls || []).map(t => { const [tool, ...rest] = String(t).split(' '); return { tool, target: rest.join(' '), status: 'ok' }; });
+  const done = Array.isArray(meta.actions_taken) && meta.actions_taken.length ? meta.actions_taken.map(a => `\n- ${a}`).join('') : '';
+  const cur = S.gameData.entry.current_revision;
+  const foot = [`<span>${ago(m.timestamp)}</span>`];
+  if (meta.code_updated) foot.push(`<span class="tag">Saved v${escapeHtml(meta.revision)}</span>`);
+  // Only the newest version's changes are kept, so only its message links to them.
+  if (meta.code_updated && meta.revision === cur && S.gameData.diff) foot.push('<button class="small push" onclick="showChanges()">View changes</button>');
+  if (bad && prev?.role === 'user') foot.push('<button class="small push" onclick="reuseInstruction(this)">Try again</button>');
+  return `<article class="msg card${bad ? ' failed' : ''}"><header><b>${escapeHtml(who)}</b><span class="model">${model && model !== 'pi' ? escapeHtml(model) : ''}</span>${bad ? `<span class="tag fail">${meta.status === 'aborted' ? 'Stopped' : 'Failed'}</span>` : ''}</header>
+    <div class="body"><div class="md">${StudioUI.markdown(m.content + (done ? `\n${done}` : ''))}</div>${stepsHtml(steps, false)}</div><footer>${foot.join('')}</footer></article>`;
+}
+
+function stepsHtml(calls, live) {
+  if (!calls?.length) return '';
+  const rows = calls.map(tc => {
+    const running = tc.status === 'running' && live;
+    const file = String(tc.target || '').split(/[\\/]/).pop();
+    return `<li class="${tc.status === 'error' ? 'error' : ''}" title="${escapeHtml(tc.target || '')}">${running ? '<span class="spin"></span>' : (tc.status === 'error' ? ICON_BAD : ICON_OK)}<span>${escapeHtml(sentence(tc.tool))} ${escapeHtml(file)}</span><time>${tc.duration_ms ? seconds(tc.duration_ms / 1000).replace(/^0 s$/, '') : ''}</time></li>`;
+  }).join('');
+  return `<details class="steps"${live ? ' open' : ''}><summary>${ICON_CHEV}${calls.length} ${calls.length === 1 ? 'step' : 'steps'}</summary><ol>${rows}</ol></details>`;
+}
+
+const modelName = (run) => [run.pi_provider, run.pi_model].filter(Boolean).join('/');
+
+/* The shell of the live card. Its text, steps and notes are filled in by renderLiveText. */
+function liveHtml(run) {
+  return `<article class="msg card live" id="liveRun" data-run="${escapeHtml(run.run_id)}"><header><b>Pi</b><span class="model">${escapeHtml(modelName(run))}</span>${clock(run.started_at)}</header>
+    <div class="body"><div class="md" id="liveText"></div><div id="liveSteps"></div><div class="stack" id="liveNudges" style="gap:6px"></div><div class="now"><span class="spin"></span><span id="liveNow"></span></div></div>
+    <footer><span id="liveUsage"></span><button class="small danger push" id="stopRunBtn" onclick="stopRun()">Stop</button></footer></article>`;
+}
+
+function renderLiveText() {
+  const run = currentRun();
+  if (!run || !$('liveRun')) return;
+  const feed = $('chatFeed');
+  const stick = atBottom(feed);
+  setHtml($('liveText'), StudioUI.markdown(run.assistant_text || ''));
+  $('liveText').hidden = !run.assistant_text;
+  const folded = $('liveSteps').querySelector('details')?.open === false;
+  if (setHtml($('liveSteps'), stepsHtml(run.tool_calls, true))) {
+    if (folded) $('liveSteps').querySelector('details').open = false;
+    const ol = $('liveSteps').querySelector('ol');
+    if (ol) ol.scrollTop = ol.scrollHeight;
+  }
+  setHtml($('liveNudges'), (run.nudges || []).map(n => `<p class="nudge"><b>${n.kind === 'steer_sent' ? 'You steered' : 'You queued'}</b> ${escapeHtml(n.message)}</p>`).join(''));
+  $('liveNow').textContent = run.stopping ? 'Stopping' : run.status === 'queued' ? 'Waiting for a free slot' : run.active_tool ? `Running ${run.active_tool}` : (run.assistant_text ? 'Writing' : 'Reading the game');
+  $('liveUsage').textContent = [run.turns ? `${run.turns} ${run.turns === 1 ? 'turn' : 'turns'}` : '', run.usage?.totalTokens ? `${count(run.usage.totalTokens)} tokens` : ''].filter(Boolean).join(', ');
+  $('stopRunBtn').disabled = Boolean(run.stopping);
+  if (stick) scrollFeed();
+  else updateJump();
+}
+function queueLiveText() {
+  if (S.liveQueued) return;
+  S.liveQueued = true;
+  requestAnimationFrame(() => { S.liveQueued = false; renderLiveText(); });
+}
+
+const atBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+function scrollFeed() {
+  const feed = $('chatFeed');
+  feed.scrollTo({ top: feed.scrollHeight, behavior: 'instant' }); // A smooth scroll would chase text that is still arriving.
+  updateJump();
+}
+function updateJump() { $('jumpBtn').hidden = atBottom($('chatFeed')); }
+
+function showEarlier() {
+  const feed = $('chatFeed');
+  const fromEnd = feed.scrollHeight - feed.scrollTop;
+  S.chatLimit += CHAT_PAGE;
+  renderAgent();
+  feed.scrollTop = feed.scrollHeight - fromEnd; // Keep the reader where they were.
+}
+function showChanges() { switchTab('code'); $('diffView').scrollIntoView({ block: 'nearest' }); }
+
+function fillComposer(text) {
+  focusAgentInput();
+  $('agentInput').value = text;
+}
+function useIdea(i) { fillComposer(IDEAS[i][2]); }
+function reuseInstruction(btn) {
+  const card = btn.closest('.msg');
+  fillComposer(card.previousElementSibling.querySelector('.bubble').textContent);
+}
+function retryGenerate() {
+  const run = S.focusRun;
+  $('genPrompt').value = run.instruction;
+  $('genGenre').value = run.genre;
+  const vp = run.viewport.join('x');
+  if (VIEWPORTS.some(([v]) => v === vp)) $('genVp').value = vp;
+  openModal('genModal');
+}
+
+/* ── PI RUNS ────────────────────────────────────────────────────────── */
+function renderRunsMenu() {
+  const running = S.piRuns.filter(isActive);
+  const pi = S.catalog?.providers?.pi;
+  const badge = $('piLiveBadge');
+  badge.className = 'quiet' + (running.length ? ' running' : pi?.configured ? ' ready' : '');
+  $('piLiveText').textContent = running.length > 1 ? `${running.length} Pi runs` : running.length ? `Pi on ${running[0].game_id}`
+    : pi?.configured ? `Pi ${pi.version || 'ready'}` : (pi?.checking ? 'Checking Pi' : 'Pi needs setup');
+  const label = { queued: 'Waiting', running: 'Working', completed: 'Done', failed: 'Failed', aborted: 'Stopped' };
+  const html = `<h3>Latest Pi runs</h3>${S.piRuns.slice(0, 8).map(r =>
+    `<wa-dropdown-item value="${escapeHtml(r.run_id)}">${escapeHtml(r.game_id)}<span slot="details">${label[r.status] || sentence(r.status)}, ${ago(r.finished_at || r.started_at).toLowerCase()}</span></wa-dropdown-item>`).join('')
+    || '<wa-dropdown-item disabled>No runs yet</wa-dropdown-item>'}`;
+  const menu = $('runsMenu');
+  if (menu._items === html || menu.open) return;
+  menu._items = html;
+  menu.querySelectorAll(':scope > :not([slot])').forEach(n => n.remove());
+  menu.insertAdjacentHTML('beforeend', html);
+}
+
+async function openRun(run) {
+  switchTab('agent');
+  if (catalogRow(run.game_id)) {
+    if (run.game_id !== S.selectedId || S.focusRun) await selectGame(run.game_id);
+    scrollFeed();
+  } else {
+    showRun(run);
+  }
+}
+function showRun(run) {
+  S.focusRun = run;
+  if (isActive(run)) attachRun(run);
+  renderAgent();
+  scrollFeed();
+}
+function leaveRun() {
+  S.focusRun = null;
+  syncRun();
+  renderAgent();
+}
+
+/* Stream the active run of the game on screen, whoever started it. */
+function syncRun() {
+  if (S.focusRun) return;
+  const active = S.piRuns.find(r => isActive(r) && r.game_id === S.selectedId && !S.runGone.has(r.run_id));
+  if (active && S.run?.run_id !== active.run_id) attachRun(active);
+}
+
+function attachRun(snap) {
+  if (S.run?.run_id === snap.run_id && S.runSource) return;
+  S.runSource?.close();
+  const nudges = (evs) => (evs || []).filter(e => e.kind === 'steer_sent' || e.kind === 'follow_up_sent').map(e => ({ kind: e.kind, message: e.data?.message || e.summary }));
+  const adopt = (run) => {
+    S.run = { ...run, nudges: nudges(run.events), stopping: S.run?.run_id === run.run_id && S.run.stopping };
+    if (S.focusRun?.run_id === run.run_id) S.focusRun = S.run;
+  };
+  adopt(snap);
+  renderAgent();
+
+  const es = new EventSource(`/api/pi/runs/${encodeURIComponent(snap.run_id)}/stream`);
+  S.runSource = es;
+  es.addEventListener('snapshot', (ev) => {
+    if (S.runSource !== es) return;
+    adopt(JSON.parse(ev.data));
+    renderAgent();
+    renderLiveText();
+  });
+  es.addEventListener('progress', (ev) => {
+    if (S.runSource !== es) return;
+    const pe = JSON.parse(ev.data);
+    const run = S.run, x = pe.data || {};
+    if (pe.kind === 'text_delta') run.assistant_text = (run.assistant_text || '') + (x.delta || pe.summary || '');
+    else if (pe.kind === 'tool_start') {
+      run.active_tool = `${x.tool || ''} ${x.target || ''}`.trim();
+      run.tool_calls = [...(run.tool_calls || []), { id: x.toolCallId, tool: x.tool || 'tool', target: x.target || '', status: 'running' }];
+    } else if (pe.kind === 'tool_end') {
+      run.active_tool = null;
+      const list = run.tool_calls || [];
+      const tc = list.find(t => x.toolCallId != null && t.id === x.toolCallId) || list.find(t => t.tool === x.tool && t.status === 'running');
+      if (tc) Object.assign(tc, { status: x.isError ? 'error' : 'ok', duration_ms: x.durationMs });
+    } else if (pe.kind === 'turn_start') run.turns = x.turn || (run.turns || 0) + 1;
+    else if (pe.kind === 'steer_sent' || pe.kind === 'follow_up_sent') run.nudges.push({ kind: pe.kind, message: x.message || pe.summary });
+    if (run.status === 'queued') { run.status = 'running'; renderAgent(); }
+    queueLiveText();
+  });
+  es.addEventListener('done', async (ev) => {
+    es.close();
+    if (S.runSource !== es) return;
+    S.runSource = null;
+    const final = JSON.parse(ev.data);
+    const shown = S.focusRun?.run_id === final.run_id;
+    S.runGone.add(final.run_id);
+    S.run = null;
+    if (shown) S.focusRun = final;
+    await onRunEnded(final, shown);
+  });
+  es.onerror = () => {
+    // The browser reconnects by itself unless the server refused the stream; then the next poll attaches again.
+    if (S.runSource === es && es.readyState === EventSource.CLOSED) { S.runSource = null; S.run = null; }
+  };
+}
+
+async function onRunEnded(run, shown = false) {
+  S.runGone.add(run.run_id);
+  refreshSpend();
+  try { await refreshCatalog(); } catch (_) {}
+  const here = run.game_id === S.selectedId && !S.focusRun;
+  if (run.status === 'completed') {
+    if (shown) await selectGame(run.game_id); // The user is watching this game being made.
+    else await reselect(run.game_id);
+    const text = run.mode === 'generate' ? `Pi created ${run.game_id}.` : run.code_updated ? `Pi saved ${run.game_id} v${run.new_revision}.` : `Pi answered on ${run.game_id}.`;
+    toast(text, false, here || shown ? null : { label: 'Open', run: () => openRun(run) });
+  } else {
+    if (shown) renderAgent();
+    else await reselect(run.game_id);
+    if ((here || shown) && S.activeTab === 'agent') return; // The chat already shows how it ended.
+    if (run.status === 'failed') toast(`Pi failed on ${run.game_id}. ${run.error || ''}`, true, here || shown ? null : { label: 'Open', run: () => openRun(run) });
+    else toast(`Stopped the run on ${run.game_id}.`);
+  }
+}
+
+async function messageRun(kind) {
+  const run = currentRun();
+  const message = $('agentInput').value.trim();
+  if (!run || !message) return $('agentInput').focus();
+  try {
+    await post(`/api/pi/runs/${encodeURIComponent(run.run_id)}/${kind}`, { message });
+    $('agentInput').value = '';
+  } catch (err) { toast(err.message, true); }
+}
+
+async function stopRun() {
+  const run = currentRun();
+  if (!run) return;
+  run.stopping = true;
+  renderLiveText();
+  try {
+    await post(`/api/pi/runs/${encodeURIComponent(run.run_id)}/abort`);
+  } catch (err) {
+    run.stopping = false;
+    renderLiveText();
+    toast(err.message, true);
+  }
+}
+
+/* ── SENDING ────────────────────────────────────────────────────────── */
+function requestLiveSnapshot(tag = 'live') {
+  return new Promise((resolve) => {
+    const frame = $('gameFrame');
+    if (!frame.contentWindow) return resolve(null);
+    const timer = setTimeout(() => { S.pendingSnapshotResolve = null; resolve(null); }, 1000);
+    S.pendingSnapshotResolve = (url) => { clearTimeout(timer); S.pendingSnapshotResolve = null; resolve(url); };
+    toGame({ cmd: 'snapshot', tag });
+  });
+}
+
+async function snapCanvasToAgent() {
+  const e = editable();
+  if (!e) return;
+  const shot = await requestLiveSnapshot('agent');
+  if (!shot) return toast('This game does not allow frame capture.', true);
+  S.shots.set(e.game_id, shot);
+  if (S.selectedId !== e.game_id) return;
+  S.focusRun = null;
+  renderAgent();
+  focusAgentInput();
+}
+function dropShot() { S.shots.delete(S.selectedId); renderAgent(); }
+
+async function captureLiveFilmstrip() {
+  const e = editable();
+  if (!e) return;
+  const shot = await requestLiveSnapshot('active');
+  if (!shot) return toast('This game does not allow frame capture.', true);
+  try {
+    await post(gameUrl(e.game_id, '/probe-snapshot'), { slot: 'active', data_url: shot });
+    await refreshCatalog();
+    await reselect(e.game_id);
+    toast('Active frame saved.');
+  } catch (err) { toast(err.message, true); }
+}
+
+async function sendAgentInstruction() {
+  const e = editable();
+  const input = $('agentInput');
+  const instruction = input.value.trim();
+  if (!e || !instruction) return input.focus();
+  const id = e.game_id;
+  const provider = $('agentProvider').value;
+  const model = $('agentModel').value;
+  const thinking = $('agentThinking').value;
+  const btn = $('sendAgentBtn');
+  btn.disabled = true;
+  try {
+    const shot = S.shots.get(id) || ($('attachShot').checked ? await requestLiveSnapshot('agent') : null);
+    const body = { instruction, model, live_state: S.liveState, console_errors: S.consoleErrors.slice(-10), screenshot_b64: shot };
+    if (provider === 'pi') {
+      const snap = await post('/api/pi/runs', { ...body, mode: 'edit', game_id: id, thinking_level: thinking === 'default' ? null : thinking });
+      input.value = '';
+      S.shots.delete(id);
+      S.piRuns = [snap, ...S.piRuns];
+      renderRunsMenu();
+      if (S.selectedId === id) { attachRun(snap); scrollFeed(); }
+      return;
+    }
+    S.direct.set(id, { instruction, provider, model, since: Date.now() / 1000 });
+    input.value = '';
+    renderAgent();
+    scrollFeed();
+    const res = await post(gameUrl(id, '/agent'), { ...body, provider });
+    S.shots.delete(id);
+    S.direct.delete(id);
+    await refreshCatalog();
+    await reselect(id);
+    const name = PROVIDER_LABEL[provider];
+    toast(res.code_updated ? `${name} saved ${id} v${res.new_revision}.` : `${name} answered on ${id}.`);
+  } catch (err) {
+    if (S.direct.delete(id)) await reselect(id); // The failure is in the conversation, with a way to try again.
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    renderAgent();
+  }
+}
+
+/* ── UNSAVED EDITS ──────────────────────────────────────────────────── */
+const plainText = (html) => String(html || '').replace(/\r\n?/g, '\n'); // What a textarea does to line ends.
+
+function onCodeInput() {
+  const d = loaded();
+  if (!d || d.entry.read_only) return;
+  const id = d.entry.game_id;
+  const html = $('codeEditor').value;
+  if (html === plainText(d.html)) S.drafts.delete(id);
+  else S.drafts.set(id, { html, base: S.drafts.get(id)?.base ?? d.entry.current_revision });
+  renderDraftNote();
+}
+
+function renderDraftNote() {
+  const e = loaded()?.entry;
+  const draft = e && S.drafts.get(e.game_id);
+  $('draftNote').hidden = !draft;
+  const tab = $('tabbtn-code');
+  tab.classList.toggle('flag', Boolean(draft));
+  tab.title = draft ? 'Unsaved edits' : '';
+  if (!draft) return;
+  $('draftText').textContent = draft.base === e.current_revision
+    ? 'Unsaved edits.'
+    : `Unsaved edits to v${draft.base}. The game is now on v${e.current_revision}, which your edits do not include.`;
+}
+
+function discardDraft() {
+  S.drafts.delete(S.gameData.entry.game_id);
+  S.codeTabDirty = true;
+  hydrateCodeAndDiff();
+  renderDraftNote();
+}
+
+function hydrateCodeAndDiff() {
+  const d = loaded();
+  if (!d || !S.codeTabDirty) return;
+  S.codeTabDirty = false;
+
+  const editor = $('codeEditor');
+  // Unsaved edits win over a reload; assigning only on change keeps the cursor and scroll position.
+  const text = S.drafts.get(d.entry.game_id)?.html ?? plainText(d.html);
+  if (editor.value !== text) editor.value = text;
+  editor.readOnly = d.entry.read_only;
+
+  const sel = $('revSelect');
+  setOptions(sel, [...(d.entry.revisions || [])].reverse().map(r => [r.version, `v${r.version} ${(r.note || '').slice(0, 48)}`, r.author]), d.entry.current_revision);
+
+  const bytesKb = ((d.html || '').length / 1024).toFixed(1);
+  $('diffMeta').textContent = `${bytesKb} KB`;
+
+  const dv = $('diffView');
+  if (!d.diff) {
+    dv.textContent = 'Nothing to compare yet. The next saved version will show its changes here.';
+    return;
+  }
+  const allLines = d.diff.split('\n');
+  const shown = allLines.slice(0, MAX_DIFF_LINES);
+  let html = shown.map(line => {
+    const cls = line.startsWith('+') && !line.startsWith('+++') ? 'diff-add'
+      : (line.startsWith('-') && !line.startsWith('---') ? 'diff-del'
+      : (line.startsWith('@@') ? 'diff-hdr' : ''));
+    return `<div class="${cls}">${escapeHtml(line)}</div>`;
+  }).join('');
+  if (allLines.length > MAX_DIFF_LINES) {
+    html += `<div>${allLines.length - MAX_DIFF_LINES} more lines not shown.</div>`;
+  }
+  dv.innerHTML = html;
+}
+
+const BRIEF_FIELDS = {
+  title: ['briefTitle', 'value'], genre: ['briefGenre', 'value'], description: ['briefDesc', 'value'],
+  controls: ['briefControls', 'value'], full_viewport: ['briefFullVp', 'checked'],
+};
+const savedBrief = (e) => ({ title: e.title || '', genre: e.genre, description: plainText(e.description), controls: plainText(e.controls), full_viewport: Boolean(e.full_viewport) });
+const readBrief = () => Object.fromEntries(Object.entries(BRIEF_FIELDS).map(([k, [id, prop]]) => [k, $(id)[prop]]));
+
+function onBriefInput() {
+  const e = editable();
+  if (!e) return;
+  const now = readBrief();
+  if (JSON.stringify(now) === JSON.stringify(savedBrief(e))) S.briefDrafts.delete(e.game_id);
+  else S.briefDrafts.set(e.game_id, now);
+  renderBriefFlags(e);
+}
+function discardBrief() { S.briefDrafts.delete(S.selectedId); renderBrief(); }
+
+function renderBriefFlags(e) {
+  const draft = e && S.briefDrafts.has(e.game_id);
+  const noControls = Boolean(e) && !e.read_only && !(e.controls || '').trim();
+  $('briefDraft').hidden = !draft;
+  $('controlsMissing').hidden = !noControls;
+  const tab = $('tabbtn-brief');
+  tab.classList.toggle('flag', noControls || Boolean(draft));
+  tab.title = draft ? 'Unsaved edits' : (noControls ? 'Controls are missing' : '');
+}
+
+function renderBrief() {
+  const e = loaded()?.entry;
+  const values = e ? S.briefDrafts.get(e.game_id) || savedBrief(e) : { title: '', genre: '', description: '', controls: '', full_viewport: false };
+  const genres = S.catalog?.genres || [];
+  const own = e && !genres.includes(e.genre) ? [e.genre] : []; // Official samples have genres outside the training list.
+  setOptions($('briefGenre'), [...own, ...genres].map(g => [g, genreLabel(g)]));
+  for (const [k, [id, prop]] of Object.entries(BRIEF_FIELDS)) {
+    if ($(id)[prop] !== values[k]) $(id)[prop] = values[k];
+    $(id).disabled = !e || e.read_only;
+  }
+  renderBriefFlags(e);
+  if (e) setHtml($('provenanceBox'), facts([
+    ['Game ID', e.game_id],
+    ['Source', SOURCE_LABEL[e.source] || sentence(e.source)],
+    ['License', e.license],
+    ['Check rules', sentence(e.qa_profile || 'train')],
+    ['Edited by AI', e.was_llm_modified ? 'Yes' : 'No'],
+    ['Can go to eval', e.eval_eligible ? 'Yes' : `No. ${evalLock(e)}`],
+  ]));
+}
+
+/* ── DECISIONS ──────────────────────────────────────────────────────── */
+function renderTriageBar() {
+  const e = loaded()?.entry;
+  const locked = !e || e.read_only;
+  for (const id of ['btnRepair', 'snapActiveBtn', 'rollbackBtn', 'saveCodeBtn', 'saveBriefBtn', 'deleteBtn', 'snapBtn']) $(id).disabled = locked;
+  for (const id of ['resetBtn', 'popBtn']) $(id).disabled = !e;
+  if (!e) $('verifyBtn').disabled = true;
+  const place = (id, name, here, allowed) => {
+    const on = e?.status === here;
+    $(id).disabled = locked || on || !allowed;
+    $(id).classList.toggle('on', on);
+    setHtml($(id), on ? `${ICON_OK}${name[1]}` : name[0]);
+  };
+  place('btnTrain', ['Train', 'In train'], 'train', true);
+  place('btnEval', ['Eval', 'In eval'], 'eval', e?.eval_eligible);
+  place('btnReject', ['Reject', 'Rejected'], 'rejected', true);
+  $('unstageBtn').hidden = locked || !['train', 'eval', 'rejected'].includes(e.status);
+  const note = $('decideNote');
+  note.textContent = !e ? '' : e.read_only ? 'Official samples cannot be placed.' : e.eval_eligible ? '' : `Eval is locked: ${evalLock(e).toLowerCase().replace(/^ai/, 'AI')}.`;
+  note.title = note.textContent;
+}
+
+function switchTab(name) {
+  S.activeTab = name;
+  document.querySelectorAll('.tab').forEach(t => {
+    const on = t.dataset.tab === name;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll('.tab-body').forEach(b => b.classList.toggle('active', b.id === `tab-${name}`));
+  if (name === 'qa') renderLiveTelemetry(true);
+  if (name === 'code' && loaded()) hydrateCodeAndDiff();
+  if (name === 'agent') scrollFeed(); // It cannot scroll while the tab is hidden.
+}
+
+function focusAgentInput() {
+  switchTab('agent');
+  $('agentInput').focus();
+}
+
+async function runVerify() {
+  const e = loaded()?.entry;
+  if (!e || S.verifying.has(e.game_id)) return;
+  S.verifying.add(e.game_id);
+  renderFilmstrip();
+  try {
+    await post(gameUrl(e.game_id, '/verify'));
+    S.verifying.delete(e.game_id);
+    await refreshCatalog();
+    await reselect(e.game_id);
+    toast(e.read_only ? 'New frames taken.' : `Checks finished on ${e.title || e.game_id}.`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    S.verifying.delete(e.game_id);
+    if (loaded()) renderFilmstrip();
+  }
+}
+
+async function saveManualCode() {
+  const e = editable();
+  if (!e) return;
+  try {
+    const id = e.game_id;
+    const html = $('codeEditor').value;
+    const res = await post(gameUrl(id, '/save-code'), { html, note: 'Manual editor save' });
+    const draft = S.drafts.get(id);
+    if (draft?.html === html) S.drafts.delete(id);
+    else if (draft) draft.base = res.entry.current_revision; // Typed more while it was saving.
+    await refreshCatalog();
+    await reselect(id);
+    toast(`Saved as v${res.entry.current_revision}.`);
+  } catch (err) { toast(err.message, true); }
+}
+
+async function rollbackSelectedRev() {
+  const e = editable();
+  const version = parseInt($('revSelect').value, 10);
+  if (!e || Number.isNaN(version)) return;
+  if (version === e.current_revision) return toast(`This game is already on v${version}. Choose another version first.`);
+  try {
+    await post(gameUrl(e.game_id, '/rollback'), { version });
+    await refreshCatalog();
+    await reselect(e.game_id);
+    toast(`Rolled back to v${version}.`);
+  } catch (err) { toast(err.message, true); }
+}
+
+async function saveBrief() {
+  const e = editable();
+  if (!e) return;
+  try {
+    const sent = readBrief();
+    await post(gameUrl(e.game_id, '/brief'), sent);
+    if (JSON.stringify(S.briefDrafts.get(e.game_id)) === JSON.stringify(sent)) S.briefDrafts.delete(e.game_id);
+    await refreshCatalog();
+    await reselect(e.game_id);
+    toast('Brief saved.');
+  } catch (err) { toast(err.message, true); }
+}
+
+async function setPlacement(id, decision) {
+  const { entry } = await post(gameUrl(id, '/triage'), { decision });
+  await refreshCatalog();
+  await reselect(id);
+  return entry.status;
+}
+
+const UNDO = { label: 'Undo', run: () => undoTriage() };
+
+async function triage(decision) {
+  const e = editable();
+  if (!e) return; // Nothing loaded to decide on yet.
+  try {
+    const status = await setPlacement(e.game_id, decision);
+    if (status === e.status) return; // Already there, so nothing to undo.
+    S.undoStack.push({ id: e.game_id, title: e.title || e.game_id, status: e.status });
+    toast({ approve_train: 'Added to train_games.', approve_eval: 'Added to eval_games.', reject: 'Rejected.', restage: 'Moved back. You can decide again.' }[decision], false, UNDO);
+  } catch (err) { toast(err.message, true); }
+}
+function restageGame() { return triage('restage'); }
+
+async function undoTriage() {
+  const last = S.undoStack.pop();
+  if (!last) return toast('Nothing to undo.');
+  try {
+    if (S.selectedId !== last.id) selectGame(last.id); // Show the game this changes.
+    const status = await setPlacement(last.id, { train: 'approve_train', eval: 'approve_eval', rejected: 'reject' }[last.status] || 'restage');
+    toast(`${last.title} is back to: ${STATUS_LABEL[status].toLowerCase()}.`);
+  } catch (err) { toast(err.message, true); }
+}
+
+/* ── DELETE AND SPENDING ────────────────────────────────────────────── */
+/* ── DELETE AND SPENDING ────────────────────────────────────────────── */
+function openDelete() {
+  const e = editable();
+  if (!e) return;
+  const n = (e.revisions || []).length;
+  const place = { train: ' It also leaves train_games.', eval: ' It also leaves eval_games.' }[e.status] || '';
+  $('deleteModal').label = `Delete ${e.title || e.game_id}?`;
+  $('deleteText').textContent =
+    `This removes ${e.game_id} with ${n === 1 ? 'its only version' : `all ${n} versions`}, its check frames and its agent chat.${place} You cannot undo this.`;
+  $('deleteConfirmBtn').dataset.gameId = e.game_id;
+  openModal('deleteModal');
+}
+
+async function deleteGame() {
+  const btn = $('deleteConfirmBtn');
+  const id = btn.dataset.gameId;
+  btn.disabled = true;
+  try {
+    const at = S.filtered.findIndex(g => g.game_id === id);
+    await api(`/api/games/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    S.drafts.delete(id);
+    S.briefDrafts.delete(id);
+    S.shots.delete(id);
+    S.undoStack = S.undoStack.filter(u => u.id !== id);
+    closeModal('deleteModal');
+    await refreshCatalog();
+    const next = S.filtered[Math.min(Math.max(at, 0), S.filtered.length - 1)] || S.catalog.games[0];
+    if (next) await selectGame(next.game_id);
+    toast(`Deleted ${id}.`);
+  } catch (err) { toast(err.message, true); }
+  finally { btn.disabled = false; }
+}
+
+const usd = (n) => `$${Number(n || 0).toFixed(n >= 1 || !n ? 2 : 4)}`;
+const count = (n) => Number(n || 0).toLocaleString('en-US');
+const facts = (rows) => rows.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('');
+
+async function refreshSpend() {
+  let l;
+  try { l = await api('/api/ledger'); } catch (_) { return null; }
+  const btn = $('spendBtn');
+  btn.hidden = false;
+  btn.innerHTML = `${usd(l.total_usd)}<span class="word">spent</span>`;
+  btn.setAttribute('aria-label', `${usd(l.total_usd)} spent on Pi runs`);
+  return l;
+}
+
+async function openSpend() {
+  const l = await refreshSpend();
+  if (!l) return toast('Spending did not load. Check that the Studio server is still running.', true);
+  $('spendTotals').innerHTML = facts([
+    ['Total', usd(l.total_usd)], ['Runs', count(l.event_count)],
+    ['Input tokens', count(l.total_input_tokens)], ['Output tokens', count(l.total_output_tokens)],
+  ]);
+  const none = '<p class="hint">No Pi runs recorded yet.</p>';
+  const models = Object.entries(l.by_model).sort((a, b) => b[1] - a[1]);
+  $('spendModels').innerHTML = models.length ? facts(models.map(([m, v]) => [m, usd(v)])) : none;
+  const runs = l.recent_events.slice(-8).reverse();
+  $('spendRuns').innerHTML = runs.length
+    ? facts(runs.map(r => [`${r.game_id || 'Unnamed'}, ${r.operation}`, `${usd(r.cost_usd)}${r.estimated ? ' (estimate)' : ''}`])) : none;
+  openModal('spendModal');
+}
+
+function stepSelection(delta) {
+  if (!S.filtered.length) return;
+  let idx = S.filtered.findIndex(g => g.game_id === S.selectedId);
+  if (idx < 0 && delta < 0) idx = 0;
+  const next = S.filtered[(idx + delta + S.filtered.length) % S.filtered.length];
+  selectGame(next.game_id);
+}
+
+function openModal(id) {
+  const dlg = $(id);
+  const err = dlg.querySelector('.form-error');
+  if (err) err.textContent = '';
+  dlg.open = true;
+}
+function closeModal(id) { $(id).open = false; }
+
+/* ── NEW GAME AND IMPORT ────────────────────────────────────────────── */
+async function submitGenerateGame() {
+  const prompt = $('genPrompt').value.trim();
+  if (!prompt) return toast('Enter a design brief.', true);
+  const provider = $('genProvider').value;
+  const thinking = $('genThinking').value;
+  const body = {
+    genre: $('genGenre').value,
+    viewport: $('genVp').value.split('x').map(Number),
+    game_id: $('genId').value.trim() || null,
+    model: $('genModel').value,
+  };
+  const btn = $('genSubmitBtn');
+  btn.disabled = true; btn.textContent = provider === 'pi' ? 'Starting' : 'Generating';
+  const done = () => { closeModal('genModal'); $('genPrompt').value = ''; $('genId').value = ''; };
+  try {
+    if (provider === 'pi') {
+      const snap = await post('/api/pi/runs', { ...body, mode: 'generate', instruction: prompt, thinking_level: thinking === 'default' ? null : thinking });
+      done();
+      S.piRuns = [snap, ...S.piRuns];
+      renderRunsMenu();
+      switchTab('agent');
+      showRun(snap);
+      return;
+    }
+    const res = await post('/api/games/generate', { ...body, prompt, provider });
+    done();
+    await refreshCatalog();
+    await selectGame(res.game_id);
+    toast(`Created ${res.game_id}.`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Generate game';
+  }
+}
+
+let _importZipB64 = null;
+
+function toggleImportMode() {
+  const mode = $('impMode').value;
+  $('impSingleFields').hidden = mode !== 'single';
+  $('impBundleDirFields').hidden = mode !== 'bundle_dir';
+  $('impBundleZipFields').hidden = mode !== 'bundle_zip';
+  $('impEntryField').hidden = mode === 'single';
+}
+
+function loadImportFile(ev) {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  if (!$('impId').value) {
+    $('impId').value = file.name.replace(/\.html?$/i, '');
+  }
+  const reader = new FileReader();
+  reader.onload = () => { $('impHtml').value = reader.result; };
+  reader.readAsText(file);
+}
+
+function loadImportZip(ev) {
+  const file = ev.target.files?.[0];
+  if (!file) return;
+  if (!$('impId').value) {
+    $('impId').value = file.name.replace(/\.zip$/i, '');
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    _importZipB64 = reader.result;
+    $('impZipMeta').textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB ready)`;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitImportGame() {
+  const mode = $('impMode').value;
+  const val = (id) => $(id).value.trim();
+  const selector = val('impScoreSel') || null;
+  const body = {
+    game_id: val('impId'), title: val('impTitle'), genre: $('impGenre').value, source: $('impSource').value, license: $('impLicense').value,
+    viewport: $('impVp').value.split('x').map(Number), description: val('impDesc'), controls: val('impControls'),
+  };
+  if (!body.game_id) return toast('Enter a game ID.', true);
+  if (mode === 'single' && !val('impHtml')) return toast('Choose an HTML file or paste its source.', true);
+  if (mode === 'bundle_dir' && !val('impDirPath')) return toast('Enter the full path of the folder.', true);
+  if (mode === 'bundle_zip' && !_importZipB64) return toast('Choose a zip file.', true);
+  const btn = $('impSubmitBtn');
+  btn.disabled = true; btn.textContent = 'Importing';
+  try {
+    let res;
+    if (mode === 'single') {
+      res = await post('/api/games/import', { ...body, html: $('impHtml').value });
+      if (selector) await post('/api/eval/readers', { game_id: res.entry.game_id, selector });
+    } else {
+      res = await post('/api/games/import-bundle', {
+        ...body, eval_reader_selector: selector, entry_relpath: val('impEntryRel') || null,
+        ...(mode === 'bundle_dir' ? { directory_path: val('impDirPath') } : { zip_b64: _importZipB64 }),
+      });
+    }
+    closeModal('importModal');
+    for (const id of ['impId', 'impTitle', 'impDesc', 'impControls', 'impScoreSel', 'impHtml', 'impDirPath', 'impEntryRel', 'impFile', 'impZip']) $(id).value = '';
+    _importZipB64 = null;
+    $('impZipMeta').textContent = 'No zip selected.';
+    await refreshCatalog();
+    await selectGame(res.entry.game_id);
+    toast(`Imported ${res.entry.game_id}${res.entry.is_bundle ? ` (${res.entry.asset_count} files)` : ''}.`);
+  } catch (err) { toast(err.message, true); }
+  finally { btn.disabled = false; btn.textContent = 'Import game'; }
+}
+
+/* ── EVENTS ─────────────────────────────────────────────────────────── */
+// Only the preview may report state: any other window or nested frame is ignored.
+window.addEventListener('message', (ev) => {
+  if (ev.source !== $('gameFrame').contentWindow) return;
+  const d = ev.data || {};
+  if (d.type === 'gga_studio_telemetry') {
+    S.liveState = d.state;
+    if (d.state && typeof d.state.score === 'number') {
+      S.scoreHistory.push(d.state.score);
+      if (S.scoreHistory.length > MAX_SCORE_HISTORY) S.scoreHistory.shift();
+    }
+    renderLiveTelemetry(false);
+  } else if (d.type === 'gga_studio_error') {
+    S.consoleErrors.push(String(d.message || 'Unknown error'));
+    if (S.consoleErrors.length > MAX_CONSOLE_ERRORS) S.consoleErrors.shift();
+    if (S.activeTab === 'qa') renderConsoleLog();
+  } else if (d.type === 'gga_studio_snapshot') {
+    const url = /^data:image\//.test(d.data_url || '') ? d.data_url : null;
+    if (String(d.tag).startsWith('ambient:')) { if (url && d.tag === `ambient:${S.selectedId}`) setAmbient(url); }
+    else S.pendingSnapshotResolve?.(url);
+  }
+});
+
+// Arrow keys move inside the list and the tabs while they have focus.
+$('vlistViewport').addEventListener('keydown', (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (step) { e.preventDefault(); stepSelection(step); }
+});
+document.querySelector('.tabs').addEventListener('keydown', (e) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const tabs = [...document.querySelectorAll('.tab')];
+  const next = tabs[(tabs.findIndex(t => t.dataset.tab === S.activeTab) + step + tabs.length) % tabs.length];
+  switchTab(next.dataset.tab);
+  next.focus();
+});
+
+$('chatFeed').addEventListener('scroll', updateJump, { passive: true });
+new ResizeObserver(() => { if ($('chatFeed')._stick !== false) updateJump(); }).observe($('chatFeed'));
+$('statusFilter').addEventListener('change', (e) => setFilter(e.target.value));
+for (const id of ['agentProvider', 'genProvider']) $(id).addEventListener('change', (e) => { e.target.dataset.touched = 1; syncModels(); });
+$('impMode').addEventListener('change', toggleImportMode);
+$('briefForm').addEventListener('input', onBriefInput);
+$('briefForm').addEventListener('change', onBriefInput);
+$('ideasMenu').addEventListener('wa-select', (e) => useIdea(Number(e.detail.item.value)));
+$('runsMenu').addEventListener('wa-select', (e) => {
+  const run = S.piRuns.find(r => r.run_id === e.detail.item.value);
+  if (run) openRun(run);
+});
+$('vpMenu').addEventListener('wa-select', (e) => {
+  const v = e.detail.item.value;
+  if (v === 'custom') {
+    $('customW').value = S.vpW;
+    $('customH').value = S.vpH;
+    openModal('vpModal');
+  } else setViewport(...v.split('x').map(Number));
+  setTimeout(renderVpMenu); // A checkbox item toggles itself; put the tick back on the size in use.
+});
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+init();
+</script>
+</body>
+</html>

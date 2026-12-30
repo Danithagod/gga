@@ -1,0 +1,25 @@
+# Architecture 2: Split Single-Pass Reflex Actor + Async Action-Chunking Planner (PACE + RTC)
+# Hardware Target: Kaggle NVIDIA RTX Pro 6000 (96 GB VRAM)
+
+# System 1 — 5 Hz single-pass reflex (~8-12 GB VRAM)
+system1_model_id: "Qwen/Qwen3.5-4B"
+system1_alt_model_id: "allenai/Molmo2-4B"
+system1_vram_gb: 12.0
+
+# System 2 — Async background coach (0.2-0.5 Hz, ~22-60 GB VRAM)
+system2_model_id: "Qwen/Qwen3.6-35B-A3B"
+system2_alt_model_id: "google/gemma-4-26B-A4B-it"
+system2_dense_alt_model_id: "Qwen/Qwen3.8-27B"
+system2_vram_gb: 48.0
+max_total_vram_gb: 96.0
+
+system2_hz: 0.33
+enable_async_thread: true
+
+# Real-Time Action Chunking (RTC) overlap
+inference_delay_ticks: 1   # d in {1, 2}
+execution_stride_ticks: 2  # s >= d
+chunk_horizon_steps: 5     # H timed steps (~1000 ms)
+
+# SFT + DAgger loss: L_S1 = L_CE + lambda_xy * ||p_hat - p*||_1
+lambda_xy: 2.0

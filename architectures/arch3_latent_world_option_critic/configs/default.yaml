@@ -1,0 +1,28 @@
+# Architecture 3: Latent Recurrent World-State & Option-Critic Module
+# Primary:   allenai/Molmo2-4B (Apache-2.0, clean ViT-to-LLM seam)
+# Alt:       Qwen/Qwen3.5-4B (Apache-2.0, clean inputs_embeds injection)
+# Decoupled: microsoft/Florence-2-large (0.77B, MIT) + Qwen/Qwen3.5-9B (Apache-2.0)
+
+backbone_model_id: "allenai/Molmo2-4B"
+alt_backbone_model_id: "Qwen/Qwen3.5-4B"
+decoupled_vision_model_id: "microsoft/Florence-2-large"
+decoupled_llm_model_id: "Qwen/Qwen3.5-9B"
+
+# 16-slot latent state bank (four 4-slot bands), strictly < 25M trainable params
+num_slots: 16
+slots_per_band: 4
+slot_dim: 128
+vision_dim: 128
+action_embed_dim: 32
+llm_embed_dim: 256
+num_layers: 2
+max_trainable_params: 25000000
+
+# Option-Critic LLM wake-up guard
+replan_urgency_override: 0.92
+replan_cooldown_ticks: 4
+
+# Multi-task distillation loss weights
+lambda_p: 1.0
+lambda_omega: 1.0
+lambda_a: 1.0

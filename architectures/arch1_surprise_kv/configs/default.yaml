@@ -1,0 +1,26 @@
+# Architecture 1: Surprise-Gated Streaming KV-Cache with Structured Belief Compression
+# Primary: google/gemma-4-E4B-it (Apache-2.0, ~5 GB 4-bit / ~10 GB BF16)
+# Alt:     openbmb/MiniCPM-o-4_5 (Apache-2.0, ~7 GB 4-bit)
+# WARNING: Do NOT switch model_id to Qwen3.5-4B (Gated DeltaNet recurrent layers break KV eviction).
+
+model_id: "google/gemma-4-E4B-it"
+alt_model_id: "openbmb/MiniCPM-o-4_5"
+quantization: "4bit"
+enforce_standard_attention_kv: true
+
+embedding_dim: 128
+predictor_type: "linear"
+ema_alpha: 0.35
+surprise_threshold: 0.18
+min_recalibration_cooldown_ticks: 2
+
+# O(1) 3-Band Bounded KV-Cache
+band_a_max_tokens: 256
+band_b_max_tokens: 128
+band_c_window_frames: 3
+visual_tokens_per_frame: 140
+
+# Dual-mode decode caps
+fast_mode_think_tokens: 0
+fast_mode_sequence_steps: 3
+recalibration_think_cap_tokens: 96
