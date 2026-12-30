@@ -65,6 +65,7 @@ def eval_staged_game(
     latency_ticks: int = 1,
     image_mode: str = "motion_strip",
     s1_timeout_s: float = 8.0,
+    headless: bool = True,
     capture_frames_dir: Path | None = None,
 ) -> tuple[dict[str, Any], TrajectoryRecord | None]:
     """Run live Arch 2 (`llama-server`) on one staged training game and record telemetry."""
@@ -77,7 +78,7 @@ def eval_staged_game(
         clock_mode=ClockMode.PAUSE_THE_CLOCK,
         viewport=(entry.viewport[0], entry.viewport[1]),
         full_viewport=entry.full_viewport,
-        headless=True,
+        headless=headless,
         read_train_state=True,
         simulated_latency_ticks=latency_ticks,
     )
@@ -243,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--latency-ticks", type=int, default=1)
     parser.add_argument("--image-mode", default="motion_strip", choices=["motion_strip", "multi_image"])
     parser.add_argument("--s1-timeout", type=float, default=10.0)
+    parser.add_argument("--headed", action="store_true", help="Show visible Chromium desktop window while evaluating.")
     parser.add_argument("--distill-smoke", action="store_true", help="Verify Trajectory -> Filter -> motion_strip SFT JSONL export.")
     parser.add_argument("--out-json", default="studio_workspace/arch2_train_games_baseline.json")
     args = parser.parse_args(argv)
@@ -273,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             latency_ticks=args.latency_ticks,
             image_mode=args.image_mode,
             s1_timeout_s=args.s1_timeout,
+            headless=not args.headed,
             capture_frames_dir=frames_dir,
         )
         results.append(res)

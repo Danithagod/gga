@@ -380,7 +380,7 @@
   #navPos { min-width: 54px; text-align: center; color: var(--text-2); font-size: var(--fs-xs); }
   #scaleBadge { color: var(--muted); }
 
-  .stage-wrap { flex: 1 1 0; min-height: 230px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .stage-wrap { position: relative; flex: 1 1 0; min-height: 230px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
   .viewport-box { position: relative; flex: none; transform-origin: top left; background: #101012; box-shadow: 0 30px 80px rgba(8, 8, 10, 0.55); }
   .viewport-box iframe { display: block; width: 100%; height: 100%; border: 0; background: #101012; }
   .xy-hud { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -389,6 +389,38 @@
   .xy-hud .g { color: var(--train); }
   .xy-hud line { stroke-opacity: 0.32; }
   .xy-hud text { fill: currentColor; stroke: rgba(12, 12, 14, 0.85); paint-order: stroke; font-family: var(--sans); font-weight: 600; }
+
+  /* Watch AI live overlay */
+  #watchAiBtn.live { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+  #watchAiBtn.live:hover:not(:disabled) { background: rgba(56, 189, 248, 0.28); }
+  .ai-play-layer { position: absolute; inset: 0; z-index: 4; background: #101012; }
+  .ai-play-layer img { display: block; width: 100%; height: 100%; object-fit: contain; background: #101012; }
+  .ai-play-hud { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .ai-play-hud g { stroke: #38bdf8; fill: none; }
+  .ai-play-hud line { stroke-opacity: 0.38; }
+  .ai-play-hud text { fill: #7dd3fc; stroke: rgba(10, 12, 18, 0.92); paint-order: stroke; font-family: var(--mono); font-weight: 600; }
+  .ai-play-bar {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 10;
+    display: flex; align-items: center; gap: 8px; max-width: calc(100% - 16px);
+    padding: 5px 8px 5px 10px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
+    background: rgba(20, 20, 24, 0.92); color: var(--text); font-size: var(--fs-xs);
+    backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .ai-play-bar b { font-weight: 650; flex: none; }
+  .ai-play-bar .ai-stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-family: var(--mono); }
+  .ai-play-bar .ai-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .ai-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #38bdf8; }
+  .ai-dot.live { animation: breathe 1.3s ease-in-out infinite; box-shadow: 0 0 10px rgba(56, 189, 248, 0.8); }
+  .ai-dot.done { background: var(--pass); }
+  .ai-dot.fail { background: var(--fail); }
+  .watch-status {
+    display: flex; align-items: center; gap: 9px; padding: 9px 12px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--well); font-size: var(--fs-xs); color: var(--text-2);
+  }
+  .watch-status .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+  .watch-status.ready .dot { background: var(--pass); }
+  .watch-status.warn .dot { background: var(--train); }
+  .watch-switches { display: grid; gap: 10px; padding-top: 2px; }
 
   .film { flex: none; padding: 8px 18px 4px; }
   .film-head { display: flex; align-items: center; gap: 6px; min-height: 30px; }
@@ -715,6 +747,7 @@
           <wa-dropdown id="vpMenu" placement="bottom-end">
             <button slot="trigger" class="glass" id="vpBtn"><span id="hdrVp"></span><span id="scaleBadge"></span><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button>
           </wa-dropdown>
+          <button class="glass" id="watchAiBtn" onclick="onWatchAiClick()" disabled><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><polygon points="5,3.2 13,8 5,12.8" fill="currentColor" stroke="none"/></svg><span id="watchAiLabel">Watch AI</span></button>
           <button class="glass icon-only" id="xyToggleBtn" aria-pressed="true" aria-label="Player and goal markers" onclick="toggleXYHud()"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.500"/><path d="M8 1.500v3M8 11.500v3M1.500 8h3M11.500 8h3"/></svg></button>
           <button class="glass icon-only" id="snapBtn" onclick="snapCanvasToAgent()" aria-label="Send this frame to the agent"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.500V3.500A1.500 1.500 0 0 1 3.500 2h2M10.500 2h2A1.500 1.500 0 0 1 14 3.500v2M14 10.500v2a1.500 1.500 0 0 1-1.500 1.500h-2M5.500 14h-2A1.500 1.500 0 0 1 2 12.500v-2"/><circle cx="8" cy="8" r="2"/></svg></button>
           <button class="glass icon-only" id="resetBtn" onclick="resetGameIframe()" aria-label="Restart the game"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.700-3.750L3 5.800M3 2.500v3.300h3.300"/></svg></button>
@@ -726,6 +759,20 @@
         <div class="viewport-box" id="viewportBox">
           <iframe id="gameFrame" title="Game preview" sandbox="allow-scripts allow-same-origin allow-pointer-lock"></iframe>
           <svg class="xy-hud" id="xyHud" aria-hidden="true"></svg>
+          <div class="ai-play-layer" id="aiPlayLayer" hidden>
+            <img id="aiPlayImg" alt="Live AI gameplay frame" />
+            <svg class="ai-play-hud" id="aiPlayHud" aria-hidden="true"></svg>
+          </div>
+        </div>
+        <div class="ai-play-bar" id="aiPlayBar" hidden role="status">
+          <span class="ai-dot live" id="aiPlayDot"></span>
+          <b id="aiPlayModel">Qwen/Qwen3.5-4B</b>
+          <span class="ai-stats" id="aiPlayStats">Starting Playwright…</span>
+          <div class="ai-actions">
+            <button class="small danger" id="aiPlayStopBtn" onclick="stopWatchAi()">Stop</button>
+            <button class="small primary" id="aiPlayAgainBtn" onclick="openWatchModal()" hidden>Watch again</button>
+            <button class="small quiet" id="aiPlayCloseBtn" onclick="closeWatchAiOverlay()" hidden>Back to game</button>
+          </div>
         </div>
       </div>
 
@@ -852,6 +899,7 @@
 <wa-tooltip for="prevBtn">Previous game</wa-tooltip>
 <wa-tooltip for="nextBtn">Next game</wa-tooltip>
 <wa-tooltip for="vpBtn">Game size in pixels, and how far the preview is scaled down</wa-tooltip>
+<wa-tooltip for="watchAiBtn" id="watchAiTip">Watch Arch 2 (Qwen3.5-4B) play this game live</wa-tooltip>
 <wa-tooltip for="xyToggleBtn">Show or hide the player and goal positions</wa-tooltip>
 <wa-tooltip for="snapBtn">Capture this frame for your next message to the agent</wa-tooltip>
 <wa-tooltip for="resetBtn">Restart the game</wa-tooltip>
@@ -954,6 +1002,28 @@
   </div>
 </wa-dialog>
 
+<wa-dialog id="watchModal" label="Watch AI play" light-dismiss style="--width: min(490px, calc(100vw - 32px))">
+  <div class="stack">
+    <div class="watch-status" id="watchVlmStatus"><span class="dot"></span><span id="watchVlmStatusText">Checking local VLM server on :8080…</span></div>
+    <div class="two">
+      <div class="field"><span class="label">Ticks</span><wa-select id="watchTicks" aria-label="Ticks"></wa-select></div>
+      <div class="field"><span class="label">Frame mode</span><wa-select id="watchImageMode" aria-label="Frame mode"></wa-select></div>
+      <div class="field"><label for="watchVlmUrl">Local VLM URL</label><input id="watchVlmUrl" type="text" value="http://127.0.0.1:8080/v1" /></div>
+      <div class="field"><label for="watchVlmModel">Model</label><input id="watchVlmModel" type="text" value="Qwen/Qwen3.5-4B" /></div>
+    </div>
+    <div class="watch-switches">
+      <wa-switch id="watchUseVlm" checked>Use live local VLM (turn off for instant mock test)</wa-switch>
+      <wa-switch id="watchHeaded">Also open visible desktop Chromium window</wa-switch>
+    </div>
+    <p class="hint">Runs the real Kaggle Playwright harness read-only and streams live frames, cyan target reticle, actions, and latency directly onto the stage.</p>
+  </div>
+  <div slot="footer" class="modal-actions">
+    <p class="form-error" role="alert"></p>
+    <button class="quiet" onclick="closeModal('watchModal')">Cancel</button>
+    <button class="primary" id="watchStartBtn" onclick="startWatchAi()">Start watching</button>
+  </div>
+</wa-dialog>
+
 <wa-toast id="toasts" placement="bottom-center"></wa-toast>
 
 <script src="/static/vendor/studio-ui.js"></script>
@@ -1052,6 +1122,10 @@ const S = {
   chatLimit: CHAT_PAGE,
   pollTimer: null,
   pollFails: 0,
+  watchRun: null,
+  watchSource: null,
+  watchActive: false,
+  watchHudKey: '',
 };
 
 /* The game on screen, once it has loaded. Null while another one is loading. */
@@ -1132,6 +1206,8 @@ async function init() {
   setOptions($('genThinking'), THINKING, 'default');
   setOptions($('genVp'), VIEWPORTS, '1600x1000');
   setOptions($('impVp'), VIEWPORTS, '1600x1000');
+  setOptions($('watchTicks'), [['8', '8 ticks', 'quick'], ['20', '20 ticks'], ['40', '40 ticks', 'default'], ['80', '80 ticks'], ['150', '150 ticks']], '40');
+  setOptions($('watchImageMode'), [['motion_strip', 'Motion strip [Iₜ₋₁|Iₜ]', 'default'], ['multi_image', 'Two frames']], 'motion_strip');
   setHtml($('ideasMenu'), $('ideasMenu').innerHTML + IDEAS.map(([label], i) => `<wa-dropdown-item value="${i}">${label}</wa-dropdown-item>`).join(''));
 
   renderListSkeleton();
@@ -1154,7 +1230,14 @@ async function init() {
   window.addEventListener('beforeunload', (e) => {
     if (S.drafts.size || S.briefDrafts.size) e.preventDefault(); // Ask before losing unsaved edits.
   });
-  window.addEventListener('pagehide', () => { stopPolling(); S.runSource?.close(); });
+  window.addEventListener('pagehide', () => {
+    stopPolling();
+    S.runSource?.close();
+    if (S.watchSource) { S.watchSource.close(); S.watchSource = null; }
+    if (S.watchActive && S.watchRun?.run_id) {
+      try { fetch(`/api/play/runs/${encodeURIComponent(S.watchRun.run_id)}/stop`, { method: 'POST', keepalive: true }); } catch (_) {}
+    }
+  });
 }
 
 function renderListSkeleton() {
@@ -1428,6 +1511,10 @@ async function selectGame(gameId) {
   S.selectAbortCtrl = ctrl;
 
   if (S.selectedId !== gameId) {
+    if (S.watchRun && S.watchRun.game_id !== gameId) {
+      if (S.watchActive) stopWatchAi({ silent: true, keepOverlay: false });
+      else closeWatchAiOverlay();
+    }
     S.selectedId = gameId;
     S.gameData = null;
     S.chatLimit = CHAT_PAGE;
@@ -1561,8 +1648,11 @@ function fitViewport() {
   // Markers are drawn in game pixels, sized in screen pixels, so they stay round and readable.
   S.scale = scale;
   S.lastXyKey = '';
+  S.watchHudKey = '';
   $('xyHud').setAttribute('viewBox', `0 0 ${S.vpW} ${S.vpH}`);
+  $('aiPlayHud').setAttribute('viewBox', `0 0 ${S.vpW} ${S.vpH}`);
   renderXyHud();
+  renderAiPlayHud();
 }
 
 function renderVpMenu() {
@@ -2305,7 +2395,7 @@ function renderTriageBar() {
   const e = loaded()?.entry;
   const locked = !e || e.read_only;
   for (const id of ['btnRepair', 'snapActiveBtn', 'rollbackBtn', 'saveCodeBtn', 'saveBriefBtn', 'deleteBtn', 'snapBtn']) $(id).disabled = locked;
-  for (const id of ['resetBtn', 'popBtn']) $(id).disabled = !e;
+  for (const id of ['resetBtn', 'popBtn', 'watchAiBtn']) $(id).disabled = !e;
   if (!e) $('verifyBtn').disabled = true;
   const place = (id, name, here, allowed) => {
     const on = e?.status === here;
@@ -2639,6 +2729,7 @@ window.addEventListener('message', (ev) => {
   if (ev.source !== $('gameFrame').contentWindow) return;
   const d = ev.data || {};
   if (d.type === 'gga_studio_telemetry') {
+    if (S.watchActive) return;
     S.liveState = d.state;
     if (d.state && typeof d.state.score === 'number') {
       S.scoreHistory.push(d.state.score);
@@ -2691,6 +2782,245 @@ $('vpMenu').addEventListener('wa-select', (e) => {
   } else setViewport(...v.split('x').map(Number));
   setTimeout(renderVpMenu); // A checkbox item toggles itself; put the tick back on the size in use.
 });
+
+/* ── WATCH AI (LIVE ARCH 2 PLAYBACK) ────────────────────────────────── */
+function onWatchAiClick() {
+  if (S.watchActive) stopWatchAi();
+  else openWatchModal();
+}
+
+async function openWatchModal() {
+  const e = loaded()?.entry;
+  if (!e) return;
+  openModal('watchModal');
+  const box = $('watchVlmStatus');
+  const txt = $('watchVlmStatusText');
+  box.className = 'watch-status';
+  txt.textContent = 'Checking local VLM server…';
+  const url = $('watchVlmUrl').value.trim() || 'http://127.0.0.1:8080/v1';
+  try {
+    const info = await api(`/api/play/status?s1_url=${encodeURIComponent(url)}`);
+    if (info.vlm?.reachable) {
+      box.className = 'watch-status ready';
+      const mdl = info.vlm.default_model || 'Qwen/Qwen3.5-4B';
+      if (mdl) $('watchVlmModel').value = mdl;
+      txt.textContent = `${mdl} live at ${info.vlm.base_url}`;
+    } else {
+      box.className = 'watch-status warn';
+      txt.textContent = `No local VLM at ${url} — will fall back to local mock policy.`;
+    }
+    if (!info.playwright_available) {
+      box.className = 'watch-status warn';
+      txt.textContent = 'Playwright Chromium is not available in this Python environment.';
+    }
+  } catch (err) {
+    box.className = 'watch-status warn';
+    txt.textContent = `Could not probe VLM: ${err.message}`;
+  }
+}
+
+async function startWatchAi() {
+  const e = loaded()?.entry;
+  if (!e) return;
+  const btn = $('watchStartBtn');
+  btn.disabled = true;
+  btn.textContent = 'Starting…';
+  try {
+    if (S.watchSource) { S.watchSource.close(); S.watchSource = null; }
+    const ticks = parseInt($('watchTicks').value, 10) || 40;
+    const useVlm = Boolean($('watchUseVlm').checked);
+    const headed = Boolean($('watchHeaded').checked);
+    const s1Url = $('watchVlmUrl').value.trim() || 'http://127.0.0.1:8080/v1';
+    const s1Model = $('watchVlmModel').value.trim() || 'Qwen/Qwen3.5-4B';
+    const imageMode = $('watchImageMode').value || 'motion_strip';
+
+    const snap = await post('/api/play/runs', {
+      game_id: e.game_id,
+      ticks,
+      s1_url: useVlm ? s1Url : null,
+      s1_model: s1Model,
+      image_mode: imageMode,
+      use_vlm: useVlm,
+      headed,
+    });
+    closeModal('watchModal');
+    S.watchRun = snap;
+    S.watchActive = true;
+    S.watchHudKey = '';
+    S.scoreHistory = [];
+    $('aiPlayLayer').hidden = false;
+    $('aiPlayBar').hidden = false;
+    $('aiPlayImg').removeAttribute('src');
+    renderWatchControls();
+    renderWatchBar(snap);
+    attachWatchStream(snap.run_id);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Start watching';
+  }
+}
+
+function attachWatchStream(runId) {
+  if (S.watchSource) { S.watchSource.close(); S.watchSource = null; }
+  const es = new EventSource(`/api/play/runs/${encodeURIComponent(runId)}/stream`);
+  S.watchSource = es;
+
+  const handleSnap = (ev, isDone = false) => {
+    if (S.watchSource !== es && !isDone) return;
+    const snap = JSON.parse(ev.data);
+    S.watchRun = snap;
+    if (isDone) {
+      S.watchActive = false;
+      es.close();
+      if (S.watchSource === es) S.watchSource = null;
+    }
+    applyWatchFrame(snap);
+    renderWatchControls();
+  };
+
+  es.addEventListener('snapshot', (ev) => handleSnap(ev, false));
+  es.addEventListener('frame', (ev) => handleSnap(ev, false));
+  es.addEventListener('done', (ev) => handleSnap(ev, true));
+  es.onerror = () => {
+    if (S.watchSource === es && es.readyState === EventSource.CLOSED) {
+      S.watchSource = null;
+      if (S.watchActive) {
+        S.watchActive = false;
+        renderWatchControls();
+      }
+    }
+  };
+}
+
+function formatWatchAction(act) {
+  if (!act || !act.tool) return 'ready';
+  if (act.keys?.length) return act.keys.join('+');
+  if (act.buttons?.length) {
+    const pos = act.x != null && act.y != null ? ` (${Math.round(act.x)},${Math.round(act.y)})` : '';
+    return `${act.buttons.join('+')} click${pos}`;
+  }
+  return act.tool;
+}
+
+function applyWatchFrame(snap) {
+  if (!snap) return;
+  if (snap.latest_frame_b64) $('aiPlayImg').src = snap.latest_frame_b64;
+  renderWatchBar(snap);
+  renderAiPlayHud();
+
+  // Pipe live AI telemetry into the Checks tab's Live state & sparkline
+  if (snap.tick > 0 || snap.player_xy || snap.goal_xy) {
+    const prevScore = S.scoreHistory.length ? S.scoreHistory[S.scoreHistory.length - 1] : 0;
+    const scoreNum = Number(snap.score || 0);
+    S.liveState = {
+      score: scoreNum,
+      delta_score: Math.round((scoreNum - prevScore) * 100) / 100,
+      phase: snap.phase || 'active',
+      game_over: Boolean(snap.game_over),
+      player_xy: snap.player_xy || null,
+      goal_xy: snap.goal_xy || null,
+      has_reset: true,
+    };
+    S.scoreHistory.push(scoreNum);
+    if (S.scoreHistory.length > MAX_SCORE_HISTORY) S.scoreHistory.shift();
+    renderLiveTelemetry(false);
+  }
+}
+
+function renderWatchBar(snap) {
+  if (!snap) return;
+  const fullModel = snap.model || 'Arch 2';
+  const shortModel = fullModel.includes('/') ? fullModel.split('/').pop() : fullModel;
+  $('aiPlayModel').textContent = shortModel;
+  $('aiPlayModel').title = fullModel;
+  const dot = $('aiPlayDot');
+  const running = snap.status === 'starting' || snap.status === 'running';
+  dot.className = 'ai-dot ' + (running ? 'live' : snap.status === 'failed' ? 'fail' : 'done');
+
+  const parts = [];
+  if (snap.status === 'starting') parts.push('Launching Playwright…');
+  else if (snap.status === 'failed') parts.push(`Failed: ${snap.error || 'unknown error'}`);
+  else {
+    const prefix = snap.status === 'completed' ? 'Done ' : snap.status === 'stopped' ? 'Stopped ' : '';
+    parts.push(`${prefix}${snap.tick}/${snap.max_ticks}`);
+    if (snap.last_decision_ms) parts.push(`${Math.round(snap.last_decision_ms)} ms`);
+    if (snap.tick > 0) parts.push(formatWatchAction(snap.last_action));
+    parts.push(`score ${Number(snap.score || 0).toLocaleString('en-US', { maximumFractionDigits: 1 })}`);
+    if (snap.headed) parts.push('window');
+  }
+  $('aiPlayStats').textContent = parts.join(' · ');
+  $('aiPlayStats').title = parts.join(' · ');
+  $('aiPlayStopBtn').hidden = !running;
+  $('aiPlayAgainBtn').hidden = running;
+  $('aiPlayCloseBtn').hidden = running;
+}
+
+function renderWatchControls() {
+  const btn = $('watchAiBtn');
+  btn.classList.toggle('live', S.watchActive);
+  $('watchAiLabel').textContent = S.watchActive ? 'Stop AI' : 'Watch AI';
+  $('watchAiTip').textContent = S.watchActive
+    ? 'Stop live AI playback and return to interactive play'
+    : 'Watch Arch 2 (Qwen3.5-4B) play this game live';
+}
+
+function renderAiPlayHud() {
+  const svg = $('aiPlayHud');
+  const snap = S.watchRun;
+  if (!snap || $('aiPlayLayer').hidden || !Array.isArray(snap.target_xy)) {
+    if (S.watchHudKey !== 'empty') { svg.innerHTML = ''; S.watchHudKey = 'empty'; }
+    return;
+  }
+  const key = `${snap.target_xy}|${snap.tick}|${S.scale.toFixed(3)}`;
+  if (key === S.watchHudKey) return;
+  S.watchHudKey = key;
+
+  const k = 1 / Math.max(S.scale, 0.1);
+  const x = (Number(snap.target_xy[0]) || 0) * S.vpW;
+  const y = (Number(snap.target_xy[1]) || 0) * S.vpH;
+  const flip = x > S.vpW - 190 * k;
+  const ty = Math.min(S.vpH - 10 * k, Math.max(18 * k, y - 14 * k));
+  const act = formatWatchAction(snap.last_action);
+  svg.innerHTML = `<g stroke-width="${1.5 * k}">
+    <line x1="${x}" y1="0" x2="${x}" y2="${S.vpH}" />
+    <line x1="0" y1="${y}" x2="${S.vpW}" y2="${y}" />
+    <circle cx="${x}" cy="${y}" r="${11 * k}" stroke-width="${2.2 * k}" />
+    <circle cx="${x}" cy="${y}" r="${3 * k}" fill="#38bdf8" stroke="none" />
+    <text x="${flip ? x - 15 * k : x + 15 * k}" y="${ty}" text-anchor="${flip ? 'end' : 'start'}" font-size="${12 * k}" stroke-width="${3.2 * k}">AI ${escapeHtml(act)}</text>
+  </g>`;
+}
+
+async function stopWatchAi({ silent = false, keepOverlay = true } = {}) {
+  const runId = S.watchRun?.run_id;
+  S.watchActive = false;
+  if (S.watchSource) { S.watchSource.close(); S.watchSource = null; }
+  renderWatchControls();
+  if (!keepOverlay) closeWatchAiOverlay();
+  if (!runId) return;
+  try {
+    const snap = await post(`/api/play/runs/${encodeURIComponent(runId)}/stop`);
+    if (keepOverlay && S.watchRun?.run_id === runId) {
+      S.watchRun = snap;
+      renderWatchBar(snap);
+    }
+    if (!silent) toast('Stopped live AI watch.');
+  } catch (err) {
+    if (!silent) toast(err.message, true);
+  }
+}
+
+function closeWatchAiOverlay() {
+  if (S.watchSource) { S.watchSource.close(); S.watchSource = null; }
+  S.watchActive = false;
+  S.watchRun = null;
+  S.watchHudKey = '';
+  $('aiPlayLayer').hidden = true;
+  $('aiPlayBar').hidden = true;
+  $('aiPlayHud').innerHTML = '';
+  renderWatchControls();
+}
 
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));

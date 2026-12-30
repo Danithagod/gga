@@ -32,6 +32,12 @@ from gga_core.protocol_helpers import Genre
 from tools.game_studio.catalog import StudioCatalog
 from tools.game_studio.coding_agent import StudioCodingAgent, configured_providers
 from tools.game_studio.frames import FrameService
+from tools.game_studio.live_play import (
+    DEFAULT_LOCAL_VLM_MODEL,
+    DEFAULT_LOCAL_VLM_URL,
+    LivePlayManager,
+    probe_local_vlm,
+)
 from tools.game_studio.pi_bridge import ConcurrentRunError, PiOrchestrator
 from tools.game_studio.spend_ledger import SpendLedger
 from tools.game_studio.verifier import playwright_available, run_static_qa
@@ -227,6 +233,20 @@ class PiMessageRequest(BaseModel):
     message: str = Field(..., min_length=1)
 
 
+class StartLivePlayRequest(BaseModel):
+    game_id: str = Field(..., min_length=1)
+    ticks: int = Field(default=40, ge=1, le=200)
+    s1_url: str | None = DEFAULT_LOCAL_VLM_URL
+    s1_model: str = DEFAULT_LOCAL_VLM_MODEL
+    s2_url: str | None = None
+    s2_model: str = "Qwen/Qwen4-35B-A3B"
+    image_mode: str = "motion_strip"
+    use_vlm: bool = True
+    headed: bool = False
+    latency_ticks: int = Field(default=1, ge=0, le=2)
+    s1_timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
+
+
 def _inject_preview_wrapper(html: str, *, full_viewport: bool = False) -> str:
     css = (
         "<style data-gga-studio-css='true'>"
@@ -250,6 +270,7 @@ def _inject_preview_wrapper(html: str, *, full_viewport: bool = False) -> str:
 def create_app(
     catalog: StudioCatalog | None = None,
     pi_orchestrator: PiOrchestrator | None = None,
+    live_play_manager: LivePlayManager | None = None,
     *,
     auto_frames: bool = False,
 ) -> FastAPI:
@@ -261,6 +282,7 @@ def create_app(
     ledger = SpendLedger(cat.workspace_dir / "spend_ledger.json")
     pi_orch = pi_orchestrator or PiOrchestrator(cat, spend_ledger=ledger)
     coder = StudioCodingAgent(cat, pi_orchestrator=pi_orch)
+    live_play = live_play_manager or LivePlayManager(cat)
     app = FastAPI(title="GGA Game Studio", version="0.3.0")
 
     # Start Pi model discovery in the background so the first run does not wait for it
@@ -805,6 +827,84 @@ def create_app(
     def abort_pi_run(run_id: str) -> dict[str, Any]:
         try:
             return pi_orch.abort(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ── Live Arch 2 AI-Play Streaming Endpoints ───────────────────────────
+
+    @app.get("/api/play/status")
+    def get_play_status(s1_url: str = DEFAULT_LOCAL_VLM_URL) -> dict[str, Any]:
+        return {
+            "vlm": probe_local_vlm(s1_url),
+            "active": live_play.active_snapshot(include_frame=False),
+            "playwright_available": playwright_available(),
+        }
+
+    @app.post("/api/play/runs")
+    def start_play_run(req: StartLivePlayRequest) -> dict[str, Any]:
+        try:
+            return live_play.start_run(
+                req.game_id,
+                ticks=req.ticks,
+                s1_url=req.s1_url,
+                s1_model=req.s1_model,
+                s2_url=req.s2_url,
+                s2_model=req.s2_model,
+                image_mode=req.image_mode,
+                use_vlm=req.use_vlm,
+                headed=req.headed,
+                latency_ticks=req.latency_ticks,
+                s1_timeout_s=req.s1_timeout_s,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/play/runs/{run_id}")
+    def get_play_run(run_id: str, include_frame: bool = True) -> dict[str, Any]:
+        try:
+            return live_play.get_run(run_id, include_frame=include_frame)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/play/runs/{run_id}/stream")
+    def stream_play_run(run_id: str) -> StreamingResponse:
+        try:
+            initial = live_play.get_run(run_id, include_frame=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        def _event_gen():
+            yield f"event: snapshot\ndata: {json.dumps(initial, ensure_ascii=False)}\n\n"
+            sent_seq = int(initial.get("frame_seq") or 0)
+            had_initial_frame = bool(initial.get("latest_frame_b64"))
+            if initial.get("status") in ("completed", "stopped", "failed"):
+                yield f"event: done\ndata: {json.dumps(initial, ensure_ascii=False)}\n\n"
+                return
+            for snap in live_play.iter_frames(run_id):
+                if snap is None:
+                    yield ": heartbeat\n\n"
+                    continue
+                seq = int(snap.get("frame_seq") or 0)
+                if seq <= sent_seq and had_initial_frame:
+                    continue
+                sent_seq = seq
+                had_initial_frame = had_initial_frame or bool(snap.get("latest_frame_b64"))
+                yield f"event: frame\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n"
+            final = live_play.get_run(run_id, include_frame=not had_initial_frame)
+            yield f"event: done\ndata: {json.dumps(final, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/play/runs/{run_id}/stop")
+    def stop_play_run(run_id: str) -> dict[str, Any]:
+        try:
+            return live_play.stop_run(run_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

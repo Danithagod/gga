@@ -170,6 +170,7 @@ def benchmark_single_target(
     s2_api_key: str | None = None,
     s1_timeout_s: float = 2.5,
     s2_timeout_s: float = 12.0,
+    headless: bool = True,
 ) -> dict[str, Any]:
     """Run one Playwright lockstep episode on a Kaggle sample or eval game."""
     reader = get_eval_reader(target["game_id"])
@@ -177,7 +178,7 @@ def benchmark_single_target(
         clock_mode=clock_mode,
         viewport=target["viewport"],
         full_viewport=target["full_viewport"],
-        headless=True,
+        headless=headless,
         read_train_state=False,
         simulated_latency_ticks=latency_ticks,
     )
@@ -348,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--s2-api-key", default=None)
     parser.add_argument("--s1-timeout", type=float, default=2.5)
     parser.add_argument("--s2-timeout", type=float, default=12.0)
+    parser.add_argument("--headed", action="store_true", help="Show visible Chromium desktop window while benchmarking.")
     parser.add_argument("--out-json", default=None, help="Optional output path for JSON benchmark report.")
     parser.add_argument("--print-serve-commands", action="store_true")
     args = parser.parse_args(argv)
@@ -378,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
             s2_api_key=args.s2_api_key,
             s1_timeout_s=args.s1_timeout,
             s2_timeout_s=args.s2_timeout,
+            headless=not args.headed,
         )
         results.append(res)
 
