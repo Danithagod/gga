@@ -41,6 +41,7 @@ from tools.game_studio.live_play import (
 from tools.game_studio.pi_bridge import ConcurrentRunError, PiOrchestrator
 from tools.game_studio.spend_ledger import SpendLedger
 from tools.game_studio.verifier import playwright_available, run_static_qa
+from tools.game_studio.vlm_runtime import LocalVlmRuntime
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -247,6 +248,19 @@ class StartLivePlayRequest(BaseModel):
     s1_timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
 
 
+class VlmSettingsRequest(BaseModel):
+    host: str | None = None
+    port: int | None = None
+    model_path: str | None = None
+    mmproj_path: str | None = None
+    alias: str | None = None
+    ctx_size: int | None = None
+    n_gpu_layers: int | None = None
+    parallel: int | None = None
+    enable_mtp: bool | None = None
+    restart_if_running: bool = False
+
+
 def _inject_preview_wrapper(html: str, *, full_viewport: bool = False) -> str:
     css = (
         "<style data-gga-studio-css='true'>"
@@ -271,6 +285,7 @@ def create_app(
     catalog: StudioCatalog | None = None,
     pi_orchestrator: PiOrchestrator | None = None,
     live_play_manager: LivePlayManager | None = None,
+    vlm_runtime: LocalVlmRuntime | None = None,
     *,
     auto_frames: bool = False,
 ) -> FastAPI:
@@ -283,6 +298,7 @@ def create_app(
     pi_orch = pi_orchestrator or PiOrchestrator(cat, spend_ledger=ledger)
     coder = StudioCodingAgent(cat, pi_orchestrator=pi_orch)
     live_play = live_play_manager or LivePlayManager(cat)
+    vlm_rt = vlm_runtime or LocalVlmRuntime(cat.workspace_dir)
     app = FastAPI(title="GGA Game Studio", version="0.3.0")
 
     # Start Pi model discovery in the background so the first run does not wait for it
@@ -833,9 +849,10 @@ def create_app(
     # ── Live Arch 2 AI-Play Streaming Endpoints ───────────────────────────
 
     @app.get("/api/play/status")
-    def get_play_status(s1_url: str = DEFAULT_LOCAL_VLM_URL) -> dict[str, Any]:
+    def get_play_status(s1_url: str | None = None) -> dict[str, Any]:
+        target_url = s1_url or vlm_rt.status(include_logs=False, include_resources=False, include_assets=False)["base_url"]
         return {
-            "vlm": probe_local_vlm(s1_url),
+            "vlm": probe_local_vlm(target_url),
             "active": live_play.active_snapshot(include_frame=False),
             "playwright_available": playwright_available(),
         }
@@ -907,6 +924,58 @@ def create_app(
             return live_play.stop_run(run_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ── Local VLM Server Control & Hardware Resource Monitor ──────────────
+
+    @app.get("/api/vlm/status")
+    def get_vlm_status(
+        include_logs: bool = False,
+        include_resources: bool = True,
+        include_assets: bool = True,
+    ) -> dict[str, Any]:
+        return vlm_rt.status(
+            include_logs=include_logs,
+            include_resources=include_resources,
+            include_assets=include_assets,
+        )
+
+    @app.post("/api/vlm/settings")
+    def update_vlm_settings(req: VlmSettingsRequest) -> dict[str, Any]:
+        try:
+            patch = req.model_dump(exclude={"restart_if_running"}, exclude_unset=True)
+            vlm_rt.update_settings(patch)
+            if req.restart_if_running:
+                st = vlm_rt.status(include_logs=False, include_resources=False, include_assets=False)
+                if st["state"] in ("running", "starting"):
+                    return vlm_rt.restart()
+            return vlm_rt.status(include_logs=True, include_resources=True, include_assets=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/vlm/start")
+    def start_vlm() -> dict[str, Any]:
+        try:
+            return vlm_rt.start()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/vlm/stop")
+    def stop_vlm() -> dict[str, Any]:
+        try:
+            return vlm_rt.stop()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/vlm/restart")
+    def restart_vlm() -> dict[str, Any]:
+        try:
+            return vlm_rt.restart()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/system/resources")
+    def get_system_resources() -> dict[str, Any]:
+        return vlm_rt.status(include_logs=False, include_resources=True, include_assets=False)["resources"]
 
     return app
 

@@ -277,6 +277,8 @@
   .run-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
   .ready .run-dot { background: var(--pass); }
   .running .run-dot { background: var(--train); animation: breathe 1.5s ease-in-out infinite; }
+  .error .run-dot { background: var(--fail); }
+  .vlm-top-meta { color: var(--muted); font-size: var(--fs-xs); font-family: var(--mono); font-weight: 500; }
   @keyframes breathe { 50% { opacity: 0.35; } }
 
   /* ── Queue rail ─────────────────────────────────────────────────────── */
@@ -420,7 +422,25 @@
   .watch-status .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
   .watch-status.ready .dot { background: var(--pass); }
   .watch-status.warn .dot { background: var(--train); }
+  .watch-status .push { margin-left: auto; flex: none; }
   .watch-switches { display: grid; gap: 10px; padding-top: 2px; }
+
+  /* Model & Resources modal */
+  .vlm-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .vlm-id { flex: 1 1 260px; display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .vlm-id > div { min-width: 0; display: grid; gap: 2px; }
+  .vlm-id b { font-size: var(--fs-md); font-weight: 680; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vlm-id small { color: var(--muted); font-size: var(--fs-xs); font-family: var(--mono); line-height: 1.4; }
+  .vlm-ctrl { display: flex; align-items: center; gap: 6px; flex: none; }
+  .vlm-err { padding: 8px 11px; border-radius: 9px; background: var(--fail-soft); color: var(--fail); font-size: var(--fs-xs); font-family: var(--mono); overflow-wrap: anywhere; }
+  .res-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .res-card { display: grid; gap: 6px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--well); min-width: 0; }
+  .res-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .res-top span { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
+  .res-top b { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 650; }
+  .res-sub { color: var(--muted); font-size: 11px; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .res-card .bar { height: 5px; }
+  .vlm-logs { margin-top: 8px; max-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
   .film { flex: none; padding: 8px 18px 4px; }
   .film-head { display: flex; align-items: center; gap: 6px; min-height: 30px; }
@@ -640,6 +660,7 @@
     .meters { gap: 18px; }
     .meter { width: 120px; }
     .topbar { gap: 18px; }
+    #vlmTopMeta { display: none; }
   }
   @media (max-width: 1020px) {
     body { overflow: auto; }
@@ -665,7 +686,7 @@
     #piLiveText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .top-actions button { padding-inline: 8px; }
     .top-actions > :first-child { margin-right: auto; }
-    .two { grid-template-columns: minmax(0, 1fr); }
+    .two, .res-grid { grid-template-columns: minmax(0, 1fr); }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -693,6 +714,7 @@
     </div>
 
     <div class="top-actions">
+      <button id="vlmTopBtn" class="quiet" onclick="openVlmModal()" aria-label="Local model server and resource monitor"><span class="run-dot"></span><span id="vlmTopLabel">Model</span><small id="vlmTopMeta" class="vlm-top-meta"></small></button>
       <wa-dropdown id="runsMenu" placement="bottom-end">
         <button slot="trigger" id="piLiveBadge" class="quiet"><span class="run-dot"></span><span id="piLiveText">Pi</span><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button>
       </wa-dropdown>
@@ -896,6 +918,7 @@
   </aside>
 </div>
 
+<wa-tooltip for="vlmTopBtn">Local Qwen3.5-4B server control and GPU/RAM/CPU resource monitor</wa-tooltip>
 <wa-tooltip for="prevBtn">Previous game</wa-tooltip>
 <wa-tooltip for="nextBtn">Next game</wa-tooltip>
 <wa-tooltip for="vpBtn">Game size in pixels, and how far the preview is scaled down</wa-tooltip>
@@ -1004,7 +1027,7 @@
 
 <wa-dialog id="watchModal" label="Watch AI play" light-dismiss style="--width: min(490px, calc(100vw - 32px))">
   <div class="stack">
-    <div class="watch-status" id="watchVlmStatus"><span class="dot"></span><span id="watchVlmStatusText">Checking local VLM server on :8080…</span></div>
+    <div class="watch-status" id="watchVlmStatus"><span class="dot"></span><span id="watchVlmStatusText">Checking local VLM server on :8080…</span><button class="linklike push" onclick="closeModal('watchModal'); openVlmModal();">Model settings</button></div>
     <div class="two">
       <div class="field"><span class="label">Ticks</span><wa-select id="watchTicks" aria-label="Ticks"></wa-select></div>
       <div class="field"><span class="label">Frame mode</span><wa-select id="watchImageMode" aria-label="Frame mode"></wa-select></div>
@@ -1021,6 +1044,88 @@
     <p class="form-error" role="alert"></p>
     <button class="quiet" onclick="closeModal('watchModal')">Cancel</button>
     <button class="primary" id="watchStartBtn" onclick="startWatchAi()">Start watching</button>
+  </div>
+</wa-dialog>
+
+<wa-dialog id="vlmModal" label="Local model & resources" light-dismiss style="--width: min(680px, calc(100vw - 32px))">
+  <div class="stack">
+    <section class="sec box">
+      <div class="vlm-head">
+        <div class="vlm-id" id="vlmStateBadge">
+          <span class="run-dot"></span>
+          <div>
+            <b id="vlmStateTitle">Checking local server…</b>
+            <small id="vlmStateSub">http://127.0.0.1:8080/v1</small>
+          </div>
+        </div>
+        <div class="vlm-ctrl">
+          <button class="primary" id="vlmStartBtn" onclick="vlmAction('start')" hidden>Start model</button>
+          <button id="vlmRestartBtn" onclick="vlmAction('restart')" hidden>Restart</button>
+          <button class="danger" id="vlmStopBtn" onclick="vlmAction('stop')" hidden>Stop</button>
+        </div>
+      </div>
+      <p class="vlm-err" id="vlmErrBox" hidden></p>
+    </section>
+
+    <section class="sec box">
+      <div class="sec-head">
+        <h3>Resource monitor</h3>
+        <span id="resGpuName">Detecting hardware…</span>
+      </div>
+      <div class="res-grid">
+        <div class="res-card">
+          <div class="res-top"><span>GPU VRAM</span><b id="resVramVal">—</b></div>
+          <div class="bar"><span id="resVramBar" style="background:var(--pass)"></span></div>
+          <div class="res-sub" id="resVramSub">Waiting for GPU telemetry…</div>
+        </div>
+        <div class="res-card">
+          <div class="res-top"><span>System RAM</span><b id="resRamVal">—</b></div>
+          <div class="bar"><span id="resRamBar" style="background:var(--eval)"></span></div>
+          <div class="res-sub" id="resRamSub">—</div>
+        </div>
+        <div class="res-card">
+          <div class="res-top"><span>CPU</span><b id="resCpuVal">—</b></div>
+          <div class="bar"><span id="resCpuBar" style="background:var(--pass)"></span></div>
+          <div class="res-sub" id="resCpuSub">—</div>
+        </div>
+        <div class="res-card">
+          <div class="res-top"><span>Workspace Disk</span><b id="resDiskVal">—</b></div>
+          <div class="bar"><span id="resDiskBar" style="background:var(--eval)"></span></div>
+          <div class="res-sub" id="resDiskSub">—</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec box">
+      <div class="sec-head">
+        <h3>Server settings</h3>
+        <span id="vlmBinBadge"></span>
+      </div>
+      <div class="two">
+        <div class="field"><span class="label">Model weights (GGUF)</span><wa-select id="vlmModelPath" aria-label="Model weights"></wa-select></div>
+        <div class="field"><span class="label">Vision projector (mmproj)</span><wa-select id="vlmMmprojPath" aria-label="Vision projector"></wa-select></div>
+        <div class="field"><label for="vlmPort">Port (loopback 127.0.0.1)</label><input id="vlmPort" type="number" min="1024" max="65535" value="8080" /></div>
+        <div class="field"><span class="label">Context size</span><wa-select id="vlmCtx" aria-label="Context size"></wa-select></div>
+        <div class="field"><label for="vlmNgl">GPU layers (-ngl)</label><input id="vlmNgl" type="number" min="0" max="999" value="99" /><p class="hint">99 = full GPU offload · 0 = CPU only</p></div>
+        <div class="field"><label for="vlmAlias">Model alias</label><input id="vlmAlias" type="text" value="Qwen/Qwen3.5-4B" /></div>
+      </div>
+      <div class="save-row">
+        <wa-switch id="vlmMtp" checked>Multi-Token Prediction (draft-mtp)</wa-switch>
+        <div class="vlm-ctrl">
+          <button id="vlmSaveBtn" onclick="saveVlmSettings(false)">Save</button>
+          <button class="primary" id="vlmSaveRestartBtn" onclick="saveVlmSettings(true)" hidden>Save &amp; Restart</button>
+        </div>
+      </div>
+    </section>
+
+    <details class="raw" id="vlmLogsDetails">
+      <summary><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>Server logs <span id="vlmLogsCount"></span></summary>
+      <pre class="codeish vlm-logs" id="vlmLogsPre">No Studio-captured logs yet. If the server was started in an external terminal, its stdout stays in that terminal.</pre>
+    </details>
+  </div>
+  <div slot="footer" class="modal-actions">
+    <p class="form-error" role="alert"></p>
+    <button class="quiet" onclick="closeModal('vlmModal')">Close</button>
   </div>
 </wa-dialog>
 
@@ -1126,6 +1231,11 @@ const S = {
   watchSource: null,
   watchActive: false,
   watchHudKey: '',
+  vlmStatus: null,
+  vlmTimer: null,
+  vlmFormHydrated: false,
+  vlmBusy: false,
+  vlmPollTick: 0,
 };
 
 /* The game on screen, once it has loaded. Null while another one is loading. */
@@ -1208,6 +1318,8 @@ async function init() {
   setOptions($('impVp'), VIEWPORTS, '1600x1000');
   setOptions($('watchTicks'), [['8', '8 ticks', 'quick'], ['20', '20 ticks'], ['40', '40 ticks', 'default'], ['80', '80 ticks'], ['150', '150 ticks']], '40');
   setOptions($('watchImageMode'), [['motion_strip', 'Motion strip [Iₜ₋₁|Iₜ]', 'default'], ['multi_image', 'Two frames']], 'motion_strip');
+  setOptions($('vlmCtx'), [['2048', '2,048 tokens'], ['4096', '4,096 tokens', 'default'], ['8192', '8,192 tokens'], ['16384', '16,384 tokens']], '4096');
+  $('vlmModal').addEventListener('wa-after-hide', stopVlmPolling);
   setHtml($('ideasMenu'), $('ideasMenu').innerHTML + IDEAS.map(([label], i) => `<wa-dropdown-item value="${i}">${label}</wa-dropdown-item>`).join(''));
 
   renderListSkeleton();
@@ -1221,17 +1333,19 @@ async function init() {
   await poll();
   startPolling();
   refreshSpend();
+  refreshVlmTopbar();
   setInterval(tickClocks, 1000);
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopPolling();
-    else { poll(); startPolling(); }
+    if (document.hidden) { stopPolling(); stopVlmPolling(); }
+    else { poll(); startPolling(); if ($('vlmModal').open) startVlmPolling(); }
   });
   window.addEventListener('beforeunload', (e) => {
     if (S.drafts.size || S.briefDrafts.size) e.preventDefault(); // Ask before losing unsaved edits.
   });
   window.addEventListener('pagehide', () => {
     stopPolling();
+    stopVlmPolling();
     S.runSource?.close();
     if (S.watchSource) { S.watchSource.close(); S.watchSource = null; }
     if (S.watchActive && S.watchRun?.run_id) {
@@ -1264,6 +1378,8 @@ async function poll() {
     S.pollFails = 0;
     await onRuns(runs);
     if (S.catalog.games.some(g => g.frames_state === 'capturing')) await refreshCatalog();
+    S.vlmPollTick += 1;
+    if (S.vlmPollTick % 6 === 0 && !$('vlmModal').open) refreshVlmTopbar();
   } catch (_) {
     S.pollFails += 1;
   } finally {
@@ -3020,6 +3136,261 @@ function closeWatchAiOverlay() {
   $('aiPlayBar').hidden = true;
   $('aiPlayHud').innerHTML = '';
   renderWatchControls();
+}
+
+/* ── LOCAL VLM SERVER & RESOURCE MONITOR ────────────────────────────── */
+function fmtUptime(s) {
+  if (!Number.isFinite(s) || s < 0) return '';
+  if (s < 60) return `${Math.round(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h}h ${m}m`;
+}
+
+function barColor(pct, normalColor = 'var(--pass)') {
+  if (pct >= 95) return 'var(--fail)';
+  if (pct >= 85) return 'var(--train)';
+  return normalColor;
+}
+
+function shortModelName(name) {
+  const s = String(name || 'Model');
+  return s.includes('/') ? s.split('/').pop() : s;
+}
+
+async function refreshVlmTopbar() {
+  try {
+    const st = await api('/api/vlm/status?include_logs=false&include_resources=true&include_assets=false');
+    S.vlmStatus = st;
+    renderVlmTopbar(st);
+  } catch (_) {}
+}
+
+function renderVlmTopbar(st) {
+  if (!st) return;
+  const btn = $('vlmTopBtn');
+  const cls = st.state === 'running' ? 'ready' : st.state === 'starting' ? 'running' : st.state === 'error' ? 'error' : '';
+  btn.className = `quiet${cls ? ' ' + cls : ''}`;
+  const model = shortModelName(st.default_model || st.settings?.alias || 'Qwen3.5-4B');
+  $('vlmTopLabel').textContent = st.state === 'running' ? model : st.state === 'starting' ? 'Starting…' : st.state === 'error' ? 'Model error' : 'Model off';
+  const gpu = st.resources?.gpus?.[0];
+  $('vlmTopMeta').textContent = gpu ? `${Math.round(gpu.vram_percent)}% VRAM` : (st.resources?.ram ? `${Math.round(st.resources.ram.percent)}% RAM` : '');
+  // Keep Watch AI modal defaults aligned with saved VLM settings
+  if (st.base_url && !$('watchModal').open) $('watchVlmUrl').value = st.base_url;
+  if (st.default_model && !$('watchModal').open) $('watchVlmModel').value = st.default_model;
+}
+
+async function openVlmModal() {
+  S.vlmFormHydrated = false;
+  openModal('vlmModal');
+  await pollVlmModal(true);
+  startVlmPolling();
+}
+
+function startVlmPolling() {
+  stopVlmPolling();
+  S.vlmTimer = setInterval(() => {
+    if ($('vlmModal').open && !document.hidden) pollVlmModal(false);
+  }, 2000);
+}
+
+function stopVlmPolling() {
+  if (S.vlmTimer) { clearInterval(S.vlmTimer); S.vlmTimer = null; }
+}
+
+async function pollVlmModal(withAssets = false) {
+  try {
+    const st = await api(`/api/vlm/status?include_logs=true&include_resources=true&include_assets=${withAssets ? 'true' : 'false'}`);
+    S.vlmStatus = st;
+    renderVlmTopbar(st);
+    renderVlmModal(st, withAssets);
+  } catch (err) {
+    if (withAssets) toast(err.message, true);
+  }
+}
+
+function renderVlmModal(st, hydrateForm = false) {
+  if (!st) return;
+  const badge = $('vlmStateBadge');
+  const cls = st.state === 'running' ? 'ready' : st.state === 'starting' ? 'running' : st.state === 'error' ? 'error' : '';
+  badge.className = `vlm-id${cls ? ' ' + cls : ''}`;
+
+  const stateWord = { running: 'Running', starting: 'Loading model…', stopped: 'Stopped', error: 'Error' }[st.state] || sentence(st.state);
+  $('vlmStateTitle').textContent = `${stateWord} · ${st.default_model || st.settings?.alias || 'Qwen3.5-4B'}`;
+
+  const subParts = [(st.base_url || 'http://127.0.0.1:8080/v1').replace(/^https?:\/\//, '')];
+  if (st.state === 'running' || st.state === 'starting') {
+    subParts.push(st.managed_by_studio ? 'Studio-managed' : 'External');
+    if (st.pid) subParts.push(`PID ${st.pid}`);
+    if (st.uptime_s != null) subParts.push(`up ${fmtUptime(st.uptime_s)}`);
+    if (st.process_ram_mb != null) {
+      subParts.push(st.process_ram_mb >= 1024 ? `${(st.process_ram_mb / 1024).toFixed(1)} GB RAM` : `${Math.round(st.process_ram_mb)} MB RAM`);
+    }
+  }
+  $('vlmStateSub').textContent = subParts.join(' · ');
+
+  const isRunning = st.state === 'running';
+  const isStarting = st.state === 'starting';
+  $('vlmStartBtn').hidden = isRunning || isStarting;
+  $('vlmRestartBtn').hidden = !isRunning;
+  $('vlmStopBtn').hidden = !(isRunning || isStarting);
+  $('vlmSaveRestartBtn').hidden = !(isRunning || isStarting);
+  for (const id of ['vlmStartBtn', 'vlmRestartBtn', 'vlmStopBtn', 'vlmSaveBtn', 'vlmSaveRestartBtn']) {
+    $(id).disabled = S.vlmBusy;
+  }
+
+  const errEl = $('vlmErrBox');
+  errEl.hidden = !st.last_error;
+  errEl.textContent = st.last_error || '';
+
+  // Resource Monitor
+  const res = st.resources;
+  if (res) {
+    const gpu = res.gpus?.[0];
+    if (gpu) {
+      const temp = gpu.temp_c != null ? `${Math.round(gpu.temp_c)}°C` : '';
+      const pwr = gpu.power_w != null ? `${Math.round(gpu.power_w)} W${gpu.power_limit_w ? ` / ${Math.round(gpu.power_limit_w)} W` : ''}` : '';
+      $('resGpuName').textContent = [gpu.name, temp, pwr].filter(Boolean).join(' · ');
+      const usedGb = (gpu.vram_used_mb / 1024).toFixed(2);
+      const totGb = (gpu.vram_total_mb / 1024).toFixed(1);
+      $('resVramVal').textContent = `${usedGb} / ${totGb} GB (${Math.round(gpu.vram_percent)}%)`;
+      $('resVramBar').style.transform = `scaleX(${Math.min(1, gpu.vram_percent / 100)})`;
+      $('resVramBar').style.background = barColor(gpu.vram_percent, 'var(--pass)');
+      const util = gpu.util_percent != null ? `GPU util ${Math.round(gpu.util_percent)}%` : 'GPU util n/a';
+      $('resVramSub').textContent = `${util} · ${(gpu.vram_free_mb / 1024).toFixed(2)} GB free`;
+    } else {
+      $('resGpuName').textContent = 'No NVIDIA GPU detected';
+      $('resVramVal').textContent = 'CPU mode';
+      $('resVramBar').style.transform = 'scaleX(0)';
+      $('resVramSub').textContent = 'nvidia-smi unavailable';
+    }
+    if (res.ram) {
+      $('resRamVal').textContent = `${res.ram.used_gb.toFixed(1)} / ${res.ram.total_gb.toFixed(1)} GB (${Math.round(res.ram.percent)}%)`;
+      $('resRamBar').style.transform = `scaleX(${Math.min(1, res.ram.percent / 100)})`;
+      $('resRamBar').style.background = barColor(res.ram.percent, 'var(--eval)');
+      $('resRamSub').textContent = `${res.ram.available_gb.toFixed(1)} GB available`;
+    }
+    if (res.cpu) {
+      $('resCpuVal').textContent = `${Math.round(res.cpu.percent)}%`;
+      $('resCpuBar').style.transform = `scaleX(${Math.min(1, res.cpu.percent / 100)})`;
+      $('resCpuBar').style.background = barColor(res.cpu.percent, 'var(--pass)');
+      $('resCpuSub').textContent = `${res.cpu.cores_physical} physical / ${res.cpu.cores_logical} logical cores`;
+    }
+    if (res.disk) {
+      $('resDiskVal').textContent = `${res.disk.free_gb.toFixed(1)} GB free`;
+      $('resDiskBar').style.transform = `scaleX(${Math.min(1, res.disk.percent / 100)})`;
+      $('resDiskBar').style.background = barColor(res.disk.percent, 'var(--eval)');
+      $('resDiskSub').textContent = `${res.disk.drive} · ${res.disk.used_gb.toFixed(0)} / ${res.disk.total_gb.toFixed(0)} GB used (${Math.round(res.disk.percent)}%)`;
+    }
+  }
+
+  // Hydrate settings form on dialog open (not while user is typing!)
+  if (hydrateForm && !S.vlmFormHydrated && st.settings) {
+    S.vlmFormHydrated = true;
+    const cfg = st.settings;
+    const assets = st.assets || { models: [], mmprojs: [], binary_available: false };
+    $('vlmBinBadge').textContent = assets.binary_available ? 'llama-server ready' : 'llama-server missing';
+
+    const modelOpts = (assets.models || []).map(m => [m.path, m.name, `${m.size_gb} GB`]);
+    if (cfg.model_path && !modelOpts.some(([p]) => p === cfg.model_path)) {
+      modelOpts.unshift([cfg.model_path, cfg.model_path.split('/').pop(), 'saved']);
+    }
+    setOptions($('vlmModelPath'), modelOpts.length ? modelOpts : [['', 'No GGUF models in checkpoints/']], cfg.model_path || '');
+
+    const mmOpts = [['', 'None (text-only)'], ...(assets.mmprojs || []).map(m => [m.path, m.name, `${Math.round(m.size_mb)} MB`])];
+    if (cfg.mmproj_path && !mmOpts.some(([p]) => p === cfg.mmproj_path)) {
+      mmOpts.push([cfg.mmproj_path, cfg.mmproj_path.split('/').pop(), 'saved']);
+    }
+    setOptions($('vlmMmprojPath'), mmOpts, cfg.mmproj_path || '');
+
+    $('vlmPort').value = String(cfg.port ?? 8080);
+    setOptions($('vlmCtx'), [['2048', '2,048 tokens'], ['4096', '4,096 tokens', 'default'], ['8192', '8,192 tokens'], ['16384', '16,384 tokens']], String(cfg.ctx_size ?? 4096));
+    $('vlmNgl').value = String(cfg.n_gpu_layers ?? 99);
+    $('vlmAlias').value = cfg.alias || 'Qwen/Qwen3.5-4B';
+    $('vlmMtp').checked = Boolean(cfg.enable_mtp);
+  }
+
+  // Logs
+  const logs = st.logs || [];
+  $('vlmLogsCount').textContent = logs.length ? `(${logs.length} lines)` : '';
+  if (logs.length) {
+    const pre = $('vlmLogsPre');
+    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 28;
+    pre.textContent = logs.join('\n');
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+  } else if (st.state === 'running' && !st.managed_by_studio) {
+    $('vlmLogsPre').textContent = 'Running via external process (started outside Studio). Click Restart to hand control and live logs to Studio.';
+  } else if (st.state === 'stopped') {
+    $('vlmLogsPre').textContent = 'Server is stopped. Click Start model to launch local CUDA llama-server.';
+  }
+}
+
+async function saveVlmSettings(restartIfRunning = false) {
+  const port = parseInt($('vlmPort').value, 10);
+  const ngl = parseInt($('vlmNgl').value, 10);
+  const ctx = parseInt($('vlmCtx').value, 10);
+  const alias = $('vlmAlias').value.trim();
+  const modelPath = $('vlmModelPath').value;
+  const mmprojPath = $('vlmMmprojPath').value || null;
+  if (!modelPath) return toast('Select a GGUF model file first.', true);
+  S.vlmBusy = true;
+  renderVlmModal(S.vlmStatus);
+  try {
+    const st = await post('/api/vlm/settings', {
+      port,
+      ctx_size: ctx,
+      n_gpu_layers: ngl,
+      alias,
+      model_path: modelPath,
+      mmproj_path: mmprojPath,
+      enable_mtp: Boolean($('vlmMtp').checked),
+      restart_if_running: restartIfRunning,
+    });
+    S.vlmStatus = st;
+    renderVlmTopbar(st);
+    renderVlmModal(st);
+    if (restartIfRunning) $('vlmLogsDetails').open = true;
+    toast(restartIfRunning ? 'Settings saved. Restarting local model…' : 'Model settings saved.');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    S.vlmBusy = false;
+    if (S.vlmStatus) renderVlmModal(S.vlmStatus);
+  }
+}
+
+async function vlmAction(action) {
+  S.vlmBusy = true;
+  renderVlmModal(S.vlmStatus);
+  try {
+    // Save current form settings first before start/restart so edits take effect immediately!
+    if (action === 'start' || action === 'restart') {
+      const modelPath = $('vlmModelPath').value;
+      if (modelPath) {
+        await post('/api/vlm/settings', {
+          port: parseInt($('vlmPort').value, 10) || 8080,
+          ctx_size: parseInt($('vlmCtx').value, 10) || 4096,
+          n_gpu_layers: parseInt($('vlmNgl').value, 10),
+          alias: $('vlmAlias').value.trim() || 'Qwen/Qwen3.5-4B',
+          model_path: modelPath,
+          mmproj_path: $('vlmMmprojPath').value || null,
+          enable_mtp: Boolean($('vlmMtp').checked),
+        });
+      }
+      $('vlmLogsDetails').open = true;
+    }
+    const st = await post(`/api/vlm/${action}`);
+    S.vlmStatus = st;
+    renderVlmTopbar(st);
+    renderVlmModal(st);
+    toast(action === 'stop' ? 'Local model stopped.' : action === 'restart' ? 'Restarting local model…' : 'Starting local model…');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    S.vlmBusy = false;
+    if (S.vlmStatus) renderVlmModal(S.vlmStatus);
+  }
 }
 
 function escapeHtml(str) {
