@@ -33,8 +33,15 @@ from gga_core.dataset import (
     split_records_by_game_id,
 )
 from gga_core.protocol_helpers import (
+    decode_image_bytes_to_rgb,
+    encode_rgb_to_image_bytes,
     make_motion_strip_jpeg,
+    make_sequence_step,
     normalize_action_sequence_coords,
+)
+from gga_core.visual_prompts import (
+    render_coordinate_ruler_overlay,
+    render_motion_trails_overlay,
 )
 
 _FORBIDDEN_STUDENT_PROMPT_TOKENS: tuple[str, ...] = (
@@ -86,9 +93,10 @@ def _encode_image_ref(
     frame_paths: list[str],
     *,
     embed_base64: bool,
-    image_mode: str = "motion_strip",
+    image_mode: str = "single_image",
     max_strip_frames: int = 2,
     tile_width: int = 512,
+    enable_visual_overlays: bool = True,
 ) -> str | list[str] | None:
     if not frame_paths:
         return None
@@ -122,13 +130,31 @@ def _encode_image_ref(
         if len(existing_bytes) == 1:
             return "data:image/jpeg;base64," + base64.b64encode(existing_bytes[0]).decode("ascii")
 
-    # Single-image fallback or dry-run paths not on disk
+    # Decoupled Grounding (`single_image`): latest frame ONLY + optional motion trails & coordinate ruler
     latest = frame_paths[-1]
     if not embed_base64:
         return latest
     p = Path(latest)
     if p.is_file():
-        b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+        raw_bytes = p.read_bytes()
+        if enable_visual_overlays:
+            try:
+                curr_rgb = decode_image_bytes_to_rgb(raw_bytes)
+                annotated = curr_rgb
+                if len(frame_paths) >= 2 and Path(frame_paths[-2]).is_file():
+                    try:
+                        prev_rgb = decode_image_bytes_to_rgb(Path(frame_paths[-2]).read_bytes())
+                        if prev_rgb.shape == curr_rgb.shape:
+                            annotated = render_motion_trails_overlay([prev_rgb, curr_rgb])
+                    except Exception:
+                        pass
+                annotated = render_coordinate_ruler_overlay(annotated, grid_alpha=0.30, show_labels=True)
+                jpg = encode_rgb_to_image_bytes(annotated, quality=85)
+                return "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
+            except Exception:
+                # Minimal mock JPEG fixtures in unit tests fall back cleanly to raw bytes
+                pass
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
         suffix = p.suffix.lower().lstrip(".") or "jpeg"
         mime = "jpeg" if suffix in ("jpg", "jpeg") else suffix
         return f"data:image/{mime};base64,{b64}"
@@ -156,24 +182,73 @@ def _runtime_state_lines(step: TrajectoryStep, *, normalize_action_coords: bool)
     )
 
 
+def _norm_target_xy(
+    target_xy: tuple[float, float] | list[float] | None,
+    *,
+    normalize_action_coords: bool,
+) -> list[int] | list[float] | None:
+    if target_xy is None or len(target_xy) < 2:
+        return None
+    tx, ty = float(target_xy[0]), float(target_xy[1])
+    if normalize_action_coords:
+        if tx <= 1.0 and ty <= 1.0:
+            return [max(0, min(1000, int(round(tx * 1000.0)))), max(0, min(1000, int(round(ty * 1000.0))))]
+        return [max(0, min(1000, int(round(tx)))), max(0, min(1000, int(round(ty))))]
+    return [round(tx, 4), round(ty, 4)]
+
+
+def _steps_to_dsl(steps: list[dict[str, Any]], *, thought: str = "") -> str:
+    """Serialize normalized `[0..1000]` sequence steps into terse 1-line S1 DSL."""
+    if not steps:
+        return "skip"
+    if len(steps) == 1 and (steps[0].get("buttons") or []) and not (steps[0].get("keys") or []):
+        b = str(steps[0]["buttons"][0]).lower()
+        cmd = "rclick" if b == "right" else "click"
+        x = int(round(float(steps[0].get("x", 500))))
+        y = int(round(float(steps[0].get("y", 500))))
+        note = f" # {thought[:60]}" if thought else ""
+        return f"{cmd} {x} {y}{note}"
+    segs: list[str] = []
+    for st in steps[:4]:
+        dur = int(round(float(st.get("duration_ms", 200))))
+        keys = [str(k) for k in (st.get("keys") or []) if k]
+        btns = [str(b).lower() for b in (st.get("buttons") or []) if b]
+        parts = [str(dur)]
+        if keys:
+            parts.append("+".join(keys))
+        if btns:
+            c = "rclick" if btns[0] == "right" else "click"
+            parts.append(f"{c} {int(round(float(st.get('x', 500))))} {int(round(float(st.get('y', 500))))}")
+        if len(parts) == 1:
+            parts.append("wait")
+        segs.append(" ".join(parts))
+    note = f" # {thought[:60]}" if thought else ""
+    return f"seq {'; '.join(segs)}{note}"
+
+
 def _format_prompt(
     record: TrajectoryRecord,
     step: TrajectoryStep,
     arch_target: str,
     *,
-    image_mode: str = "motion_strip",
+    image_mode: str = "single_image",
     normalize_action_coords: bool = True,
+    output_format: str = "json",
 ) -> str:
     vw, vh = step.viewport
     coord_note = (
-        "Coordinates use normalized [0..1000] integers (projected to viewport at runtime)."
+        "Coordinates use normalized [0..1000] integers aligned 1:1 with the printed border ruler."
         if normalize_action_coords
         else f"Coordinates use integer pixels in [0..{vw - 1}] x [0..{vh - 1}]."
     )
     frame_note = (
         "Image: side-by-side motion strip [frame t-1 | frame t] (left=previous, right=current)."
         if image_mode == "motion_strip"
-        else "Image: current observation frame(s)."
+        else (
+            "Image: single CURRENT frame with 100..900 border ruler & single-frame motion trails."
+            if image_mode == "single_image"
+            else "Image: current observation frame(s)."
+        )
     )
     state_block = _runtime_state_lines(step, normalize_action_coords=normalize_action_coords)
 
@@ -195,19 +270,23 @@ def _format_prompt(
             f"Controls: {record.brief_controls}\n"
             f"Current Belief Goal: {step.goal}\n"
             f"{state_block}"
-            "Output strict JSON with structured Band B belief and official GGA v1.3 `sequence` steps."
+            "Output strict JSON with structured Band B belief and official GGA v1.3 `steps`."
         )
     else:
         subgoals = [n.label for n in step.subgoal_hierarchy]
+        fmt_instr = (
+            "Output ONE terse DSL line (`click X Y` / `drag X1 Y1 X2 Y2` / `seq 200 ArrowRight; ...`)."
+            if output_format == "dsl"
+            else 'Output compact JSON: {"thought": "<=12 words", "target_xy": [x_1000, y_1000] | null, "steps": [<GGA v1.3 steps>]}.'
+        )
         prompt = (
             f"Role: GGA Architecture 2 System 1 Reflex Actor (v1.3, 0 think tokens).\n"
             f"Viewport: {vw}x{vh}. {frame_note} {coord_note}\n"
             f"Controls: {record.brief_controls}\n"
             f"Blackboard Goal: {step.goal}\n"
-            f"Subgoals: {', '.join(subgoals) or 'explore'}\n"
+            f"Subgoals: {', '.join(subgoals) or 'play_objective'}\n"
             f"{state_block}"
-            'Output strict JSON: {"target_xy": [x_norm, y_norm] | null, '
-            '"action_sequence": [<official GGA v1.3 sequence steps>]}.'
+            f"{fmt_instr}"
         )
     assert_no_privileged_leak_in_prompt(prompt, game_id=record.game_id)
     return prompt
@@ -218,35 +297,126 @@ def _format_completion(
     arch_target: str,
     *,
     normalize_action_coords: bool = True,
+    output_format: str = "json",
 ) -> str:
     seq = (
         normalize_action_sequence_coords(step.action_sequence, step.viewport)
         if normalize_action_coords
         else list(step.action_sequence)
     )
+    txy = _norm_target_xy(step.target_xy, normalize_action_coords=normalize_action_coords)
+    thought = str(step.metadata.get("thought") or step.goal or "").strip()[:120]
     if arch_target == "arch2_s2":
         payload: dict[str, Any] = {
             "phase": step.phase.value,
             "goal": step.goal,
             "subgoal_hierarchy": [n.to_dict() for n in step.subgoal_hierarchy],
             "accomplished": step.accomplished,
-            "target_xy": list(step.target_xy) if step.target_xy is not None else None,
+            "target_xy": txy,
         }
-    elif arch_target == "arch1":
+        return json.dumps(payload, ensure_ascii=False)
+    if arch_target == "arch1":
         payload = {
             "belief": {
                 "goal": step.goal,
                 "hierarchy": [n.label for n in step.subgoal_hierarchy],
                 "accomplished": step.accomplished,
             },
-            "action_sequence": seq,
+            "steps": seq,
         }
-    else:
-        payload = {
-            "target_xy": list(step.target_xy) if step.target_xy is not None else None,
-            "action_sequence": seq,
-        }
+        return json.dumps(payload, ensure_ascii=False)
+    if output_format == "dsl":
+        return _steps_to_dsl(seq, thought=thought)
+    payload = {
+        "thought": thought,
+        "target_xy": txy,
+        "steps": seq,
+    }
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _format_rejected_to_match_schema(
+    rejected_raw: Any,
+    step: TrajectoryStep,
+    arch_target: str,
+    *,
+    normalize_action_coords: bool = True,
+    output_format: str = "json",
+) -> str:
+    """Serialize a DPO `rejected` action using the EXACT same schema as `chosen`.
+
+    Prevents DPO from learning a trivial format shortcut (e.g. dict vs list!).
+    """
+    if isinstance(rejected_raw, str):
+        try:
+            parsed = json.loads(rejected_raw)
+        except Exception:
+            if output_format == "dsl":
+                return rejected_raw.strip()
+            return json.dumps({"thought": "previous attempt", "target_xy": None, "steps": []}, ensure_ascii=False)
+        rejected_raw = parsed
+
+    rej_steps: list[dict[str, Any]] = []
+    rej_xy: list[int] | list[float] | None = None
+    rej_thought = "previous failed attempt"
+
+    if isinstance(rejected_raw, list):
+        rej_steps = [s for s in rejected_raw if isinstance(s, dict)]
+    elif isinstance(rejected_raw, dict):
+        rej_thought = str(rejected_raw.get("thought") or rej_thought)[:120]
+        if rejected_raw.get("target_xy") is not None:
+            rej_xy = _norm_target_xy(rejected_raw["target_xy"], normalize_action_coords=normalize_action_coords)
+        if isinstance(rejected_raw.get("steps"), list):
+            rej_steps = [s for s in rejected_raw["steps"] if isinstance(s, dict)]
+        elif isinstance(rejected_raw.get("action_sequence"), list):
+            rej_steps = [s for s in rejected_raw["action_sequence"] if isinstance(s, dict)]
+        elif rejected_raw.get("tool") == "sequence" and isinstance((rejected_raw.get("params") or {}).get("steps"), list):
+            rej_steps = [s for s in rejected_raw["params"]["steps"] if isinstance(s, dict)]
+        elif rejected_raw.get("tool") == "press_key":
+            k = (rejected_raw.get("params") or {}).get("key")
+            if k:
+                rej_steps = [make_sequence_step(keys=[str(k)], duration_ms=200)]
+        elif rejected_raw.get("tool") == "click":
+            pr = rejected_raw.get("params") or {}
+            if pr.get("x") is not None and pr.get("y") is not None:
+                rej_steps = [
+                    make_sequence_step(
+                        buttons=[str(pr.get("button", "left"))],
+                        x=int(round(float(pr["x"]))),
+                        y=int(round(float(pr["y"]))),
+                        duration_ms=100,
+                    )
+                ]
+        elif "keys" in rejected_raw or "buttons" in rejected_raw:
+            rej_steps = [rejected_raw]
+
+    seq = (
+        normalize_action_sequence_coords(rej_steps, step.viewport)
+        if normalize_action_coords and rej_steps
+        else list(rej_steps)
+    )
+    if arch_target == "arch1":
+        return json.dumps(
+            {
+                "belief": {
+                    "goal": step.goal,
+                    "hierarchy": [n.label for n in step.subgoal_hierarchy],
+                    "accomplished": step.accomplished,
+                },
+                "steps": seq,
+            },
+            ensure_ascii=False,
+        )
+    if output_format == "dsl":
+        return _steps_to_dsl(seq, thought=rej_thought)
+    return json.dumps(
+        {
+            "thought": rej_thought,
+            "target_xy": rej_xy,
+            "steps": seq,
+        },
+        ensure_ascii=False,
+    )
 
 
 def export_sft_jsonl(
@@ -255,8 +425,10 @@ def export_sft_jsonl(
     *,
     arch_target: str = "arch2_s1",
     embed_images_base64: bool = True,
-    image_mode: str = "motion_strip",
+    image_mode: str = "single_image",
     normalize_action_coords: bool = True,
+    output_format: str = "json",
+    enable_visual_overlays: bool = True,
     eval_root: str | Path = "eval_games",
     min_recommended_rows: int = 1000,
 ) -> AdaptionExportSummary:
@@ -273,6 +445,7 @@ def export_sft_jsonl(
                         step.frame_paths,
                         embed_base64=embed_images_base64,
                         image_mode=image_mode,
+                        enable_visual_overlays=enable_visual_overlays,
                     ),
                     "prompt": _format_prompt(
                         rec,
@@ -280,11 +453,13 @@ def export_sft_jsonl(
                         arch_target,
                         image_mode=image_mode,
                         normalize_action_coords=normalize_action_coords,
+                        output_format=output_format,
                     ),
                     "completion": _format_completion(
                         step,
                         arch_target,
                         normalize_action_coords=normalize_action_coords,
+                        output_format=output_format,
                     ),
                     "game_id": rec.game_id,
                     "genre": rec.genre.value,
@@ -308,6 +483,79 @@ def export_sft_jsonl(
     )
 
 
+def export_unsloth_messages_jsonl(
+    records: list[TrajectoryRecord],
+    output_path: str | Path,
+    *,
+    arch_target: str = "arch2_s1",
+    image_mode: str = "single_image",
+    normalize_action_coords: bool = True,
+    output_format: str = "json",
+    enable_visual_overlays: bool = True,
+    eval_root: str | Path = "eval_games",
+    min_recommended_rows: int = 1000,
+) -> AdaptionExportSummary:
+    """Export canonical trajectories directly into Unsloth/OpenAI multimodal `messages` JSONL."""
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = 0
+    with out.open("w", encoding="utf-8") as fh:
+        for rec in records:
+            rec.validate_for_training(eval_root=eval_root)
+            for step in rec.steps:
+                img_ref = _encode_image_ref(
+                    step.frame_paths,
+                    embed_base64=True,
+                    image_mode=image_mode,
+                    enable_visual_overlays=enable_visual_overlays,
+                )
+                prompt = _format_prompt(
+                    rec,
+                    step,
+                    arch_target,
+                    image_mode=image_mode,
+                    normalize_action_coords=normalize_action_coords,
+                    output_format=output_format,
+                )
+                completion = _format_completion(
+                    step,
+                    arch_target,
+                    normalize_action_coords=normalize_action_coords,
+                    output_format=output_format,
+                )
+                user_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+                if isinstance(img_ref, list):
+                    for u in img_ref:
+                        user_parts.append({"type": "image_url", "image_url": {"url": u}})
+                elif isinstance(img_ref, str) and img_ref:
+                    user_parts.append({"type": "image_url", "image_url": {"url": img_ref}})
+                row = {
+                    "messages": [
+                        {"role": "user", "content": user_parts},
+                        {"role": "assistant", "content": [{"type": "text", "text": completion}]},
+                    ],
+                    "game_id": rec.game_id,
+                    "genre": rec.genre.value,
+                    "source": step.source,
+                }
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                rows += 1
+
+    return AdaptionExportSummary(
+        output_path=str(out),
+        arch_target=arch_target,
+        training_method="instruction",
+        rows_written=rows,
+        episodes_scanned=len(records),
+        skipped_missing_rejected=0,
+        meets_minimum_row_guideline=rows >= min_recommended_rows,
+        recommended_minimum_rows=min_recommended_rows,
+        column_mapping={"messages": "messages"},
+        image_mode=image_mode,
+        coord_space="norm_1000" if normalize_action_coords else "pixel",
+    )
+
+
 def export_sft_train_val_jsonl(
     records: list[TrajectoryRecord],
     output_dir: str | Path,
@@ -316,8 +564,10 @@ def export_sft_train_val_jsonl(
     seed: int = 42,
     arch_target: str = "arch2_s1",
     embed_images_base64: bool = True,
-    image_mode: str = "motion_strip",
+    image_mode: str = "single_image",
     normalize_action_coords: bool = True,
+    output_format: str = "json",
+    enable_visual_overlays: bool = True,
     eval_root: str | Path = "eval_games",
 ) -> tuple[AdaptionExportSummary, AdaptionExportSummary]:
     """Export strictly `game_id`-disjoint `train.jsonl` and `val.jsonl` SFT splits."""
@@ -332,6 +582,8 @@ def export_sft_train_val_jsonl(
         embed_images_base64=embed_images_base64,
         image_mode=image_mode,
         normalize_action_coords=normalize_action_coords,
+        output_format=output_format,
+        enable_visual_overlays=enable_visual_overlays,
         eval_root=eval_root,
     )
     val_sum = export_sft_jsonl(
@@ -341,6 +593,8 @@ def export_sft_train_val_jsonl(
         embed_images_base64=embed_images_base64,
         image_mode=image_mode,
         normalize_action_coords=normalize_action_coords,
+        output_format=output_format,
+        enable_visual_overlays=enable_visual_overlays,
         eval_root=eval_root,
         min_recommended_rows=100,
     )
@@ -353,8 +607,10 @@ def export_dpo_jsonl(
     *,
     arch_target: str = "arch2_s1",
     embed_images_base64: bool = True,
-    image_mode: str = "motion_strip",
+    image_mode: str = "single_image",
     normalize_action_coords: bool = True,
+    output_format: str = "json",
+    enable_visual_overlays: bool = True,
     eval_root: str | Path = "eval_games",
     min_recommended_pairs: int = 12000,
 ) -> AdaptionExportSummary:
@@ -371,19 +627,20 @@ def export_dpo_jsonl(
                 if rejected_raw is None:
                     skipped += 1
                     continue
-                if isinstance(rejected_raw, list) and normalize_action_coords:
-                    rejected_norm = normalize_action_sequence_coords(rejected_raw, step.viewport)
-                    rejected_str = json.dumps(rejected_norm, ensure_ascii=False)
-                elif isinstance(rejected_raw, str):
-                    rejected_str = rejected_raw
-                else:
-                    rejected_str = json.dumps(rejected_raw, ensure_ascii=False)
+                rejected_str = _format_rejected_to_match_schema(
+                    rejected_raw,
+                    step,
+                    arch_target,
+                    normalize_action_coords=normalize_action_coords,
+                    output_format=output_format,
+                )
 
                 row: dict[str, Any] = {
                     "image": _encode_image_ref(
                         step.frame_paths,
                         embed_base64=embed_images_base64,
                         image_mode=image_mode,
+                        enable_visual_overlays=enable_visual_overlays,
                     ),
                     "prompt": _format_prompt(
                         rec,
@@ -391,11 +648,13 @@ def export_dpo_jsonl(
                         arch_target,
                         image_mode=image_mode,
                         normalize_action_coords=normalize_action_coords,
+                        output_format=output_format,
                     ),
                     "chosen": _format_completion(
                         step,
                         arch_target,
                         normalize_action_coords=normalize_action_coords,
+                        output_format=output_format,
                     ),
                     "rejected": rejected_str,
                     "game_id": rec.game_id,

@@ -21,6 +21,11 @@ from gga_core.protocol_helpers import (
     norm_to_pixel,
     viewport_of,
 )
+from gga_core.visual_prompts import (
+    compute_changed_pixel_fraction,
+    compute_playfield_dhash,
+    hamming_distance_64,
+)
 
 
 @dataclass(frozen=True)
@@ -131,11 +136,28 @@ class System1ReflexActor:
         self.last_prediction: ReflexPrediction | None = None
         self.forward_passes: int = 0
         self.stagnant_turns: int = 0
+        self.frozen_turns: int = 0
+        self.motion_armed: bool = False
+        self.loop_detected: bool = False
+        self._dhash_window: list[int] = []
+        self._last_click_norm1000: tuple[int, int] | None = None
+        self._last_changed_frac: float = 1.0
+
+    @property
+    def is_frozen(self) -> bool:
+        """Armed near-zero frozen-screen detector (`#769714`: <0.02% pixels for >=12 turns)."""
+        return self.motion_armed and self.frozen_turns >= 12
 
     def reset(self) -> None:
         self._prev_frame = None
         self.last_prediction = None
         self.stagnant_turns = 0
+        self.frozen_turns = 0
+        self.motion_armed = False
+        self.loop_detected = False
+        self._dhash_window.clear()
+        self._last_click_norm1000 = None
+        self._last_changed_frac = 1.0
 
     def infer(
         self,
@@ -143,6 +165,8 @@ class System1ReflexActor:
         blackboard: BlackboardSnapshot,
         inflight_prefix: tuple[dict[str, Any], ...],
         tools: list[ToolSpec],
+        *,
+        failure_rules: list[str] | None = None,
     ) -> ReflexPrediction:
         curr_rgb = decode_image_bytes_to_rgb(obs.image)
         prev_rgb = self._prev_frame
@@ -150,21 +174,41 @@ class System1ReflexActor:
             prev_rgb = decode_image_bytes_to_rgb(obs.frames[-2][1])
 
         if prev_rgb is not None and prev_rgb.shape == curr_rgb.shape:
-            pixel_diff = float(np.abs(curr_rgb[::8, ::8].astype(np.float32) - prev_rgb[::8, ::8].astype(np.float32)).mean())
-            if pixel_diff < 1.2:
-                self.stagnant_turns += 1
-            else:
+            changed_frac = compute_changed_pixel_fraction(prev_rgb, curr_rgb, pixel_threshold=12.0, stride=8)
+            self._last_changed_frac = changed_frac
+            if changed_frac >= 0.0015:
+                self.motion_armed = True
                 self.stagnant_turns = 0
+                self.frozen_turns = 0
+                self._last_click_norm1000 = None
+            else:
+                self.stagnant_turns += 1
+                if self.motion_armed and changed_frac < 0.0002:
+                    self.frozen_turns += 1
+                else:
+                    self.frozen_turns = 0
         else:
+            self._last_changed_frac = 1.0
             self.stagnant_turns = 0
+            self.frozen_turns = 0
 
+        # <0.5 ms 64-bit playfield dHash cyclic-loop detector (ignores top/bottom HUD strips)
+        h64 = compute_playfield_dhash(curr_rgb)
+        recent = self._dhash_window[-10:]
+        near_matches = sum(1 for old_h in recent if hamming_distance_64(h64, old_h) <= 4)
+        self.loop_detected = self.stagnant_turns == 0 and len(recent) >= 4 and near_matches >= 3
+        self._dhash_window.append(h64)
+        if len(self._dhash_window) > 16:
+            self._dhash_window = self._dhash_window[-16:]
+
+        vp = viewport_of(obs, tools)
         kwargs: dict[str, Any] = {
             "prev_frame_rgb": prev_rgb,
             "curr_frame_rgb": curr_rgb,
             "blackboard": blackboard,
             "inflight_prefix": inflight_prefix,
             "horizon_steps": self.horizon_steps,
-            "viewport": viewport_of(obs, tools),
+            "viewport": vp,
             "tools": tools,
         }
         if getattr(self.backend, "accepts_obs_context", False):
@@ -173,7 +217,27 @@ class System1ReflexActor:
             kwargs["last_action"] = dict(obs.last_action or {})
             kwargs["elapsed_s"] = float(obs.elapsed_s)
             kwargs["stagnant_turns"] = self.stagnant_turns
+            kwargs["last_click_norm1000"] = self._last_click_norm1000 if self.stagnant_turns >= 1 else None
+            kwargs["loop_detected"] = self.loop_detected
+            kwargs["is_frozen"] = self.is_frozen
+            kwargs["failure_rules"] = list(failure_rules or [])
         pred = self.backend.predict_chunk(**kwargs)
+
+        # Remember normalized click coord so PrecisionCUA draws a red retry crosshair if pixels stagnate
+        vw, vh = max(1, vp[0]), max(1, vp[1])
+        click_xy: tuple[int, int] | None = None
+        for st in pred.steps:
+            if isinstance(st, dict) and (st.get("buttons") or []) and st.get("x") is not None and st.get("y") is not None:
+                try:
+                    cx = max(0, min(1000, int(round(float(st["x"]) * 1000.0 / max(vw - 1, 1)))))
+                    cy = max(0, min(1000, int(round(float(st["y"]) * 1000.0 / max(vh - 1, 1)))))
+                    click_xy = (cx, cy)
+                    break
+                except (TypeError, ValueError):
+                    pass
+        if click_xy is not None:
+            self._last_click_norm1000 = click_xy
+
         self._prev_frame = curr_rgb
         self.last_prediction = pred
         self.forward_passes += 1

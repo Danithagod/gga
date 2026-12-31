@@ -1,8 +1,10 @@
 # Adaption Labs AutoScientist Preset — Arch 2 System 1 DAgger -> DPO Alignment (Round 2)
 # Uses live 20 FPS failure windows:
-#   chosen   = frontier oracle recovery action (qwen3.5-397b / deepseek-v4.1-flash-1017)
-#   rejected = failed S1_v1 action logged by FailureWindowDetector
-# Optionally set `warm_start` to your Round 1 SFT AutoScientist run ID.
+#   chosen   = frontier oracle recovery action (qwen4-35b-a3b / qwen3.5-397b / deepseek-v4.1-flash)
+#   rejected = failed S1_v1 action serialized in the EXACT same JSON/DSL schema as chosen
+# For Adaption multimodal warm_start, pass a Hugging Face repo dict once Round 1 SFT is merged:
+#   warm_start: {"hf_repo": "your-user/gga-s1-sft-merged"}
+# Note: Adaption locks lora_r/lora_alpha/target_modules to the warm_start SFT checkpoint.
 
 arch_target: "arch2_s1"
 base_model: "Qwen/Qwen3.5-4B"

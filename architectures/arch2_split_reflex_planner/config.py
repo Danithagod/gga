@@ -43,8 +43,15 @@ class Arch2Config:
     system2_api_key_env: str | None = None
     system1_timeout_s: float = 2.5
     system2_timeout_s: float = 12.0
-    vlm_image_mode: str = "multi_image"  # "multi_image" | "single_image" | "motion_strip"
+    # Decoupled Grounding (arXiv:2612.33907): S1 defaults to single_image (+ visual overlays);
+    # S2 Coach receives a 4-frame white-gutter contact sheet.
+    vlm_image_mode: str = "single_image"  # "single_image" | "multi_image" | "motion_strip"
     vlm_max_image_dim: int = 640
+    enable_visual_overlays: bool = True
+    s1_output_format: str = "json"  # "json" | "dsl" (terse 1-line DSL cuts decode tokens 3-5x)
+    s1_reasoning_effort: str = "off"  # "off" | "low" | "medium" | "high"
+    s2_reasoning_effort: str = "off"  # "off" | "low" | "medium" | "high"
+    strict_json_mode: bool = False  # False avoids vLLM #78399 llguidance+MTP bitmask bugs
     enable_thinking: bool = False
     self_coach_system2: bool = True
 

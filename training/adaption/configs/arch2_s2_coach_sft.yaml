@@ -1,7 +1,9 @@
 # Adaption Labs AutoScientist Preset — Arch 2 System 2 Coach LoRA (High-Ceiling Upgrade)
-# Fine-tunes a large VLM (e.g., google/gemma-4-31B-it-VLM or Qwen/Qwen3.6-27B) that
-# would NOT fit on a 24 GB L4, then downloads standard Hugging Face LoRA weights
-# to run offline on Kaggle's 96 GB RTX Pro 6000!
+# Multimodal Adaption matrix notes (verified docs.adaptionlabs.ai):
+#   - google/gemma-4-31B-it-VLM : multimodal SFT supported, warm_start=no (single-stage SFT only!)
+#   - Qwen/Qwen3.5-4B / 9B      : multimodal + reasoning + warm_start=yes
+#   - Qwen/Qwen3.6-27B / 35B    : text-only on Adaption (do NOT use for multimodal VLM jobs)
+# Downloads standard Hugging Face LoRA weights to merge & run offline on Kaggle's 96 GB RTX Pro 6000.
 
 arch_target: "arch2_s2"
 base_model: "google/gemma-4-31B-it-VLM"

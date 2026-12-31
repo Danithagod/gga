@@ -140,7 +140,7 @@ def test_motion_strip_normalized_coords_leak_guard_and_disjoint_split(tmp_path: 
         )
 
     out_sft = tmp_path / "sft.jsonl"
-    summary = export_sft_jsonl(records, out_sft, arch_target="arch2_s1")
+    summary = export_sft_jsonl(records, out_sft, arch_target="arch2_s1", image_mode="motion_strip")
     assert summary.image_mode == "motion_strip"
     assert summary.coord_space == "norm_1000"
     row = json.loads(out_sft.read_text(encoding="utf-8").splitlines()[0])

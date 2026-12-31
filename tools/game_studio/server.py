@@ -244,7 +244,7 @@ class StartLivePlayRequest(BaseModel):
     s2_url: str | None = None
     s2_model: str = "Hcompany/Holo-3.1-35B-A3B"
     s2_api_key: str | None = None
-    image_mode: str = "multi_image"
+    image_mode: str = "single_image"
     max_image_dim: int = Field(default=640, ge=384, le=1600)
     clock_mode: str = "pause_the_clock"
     enable_thinking: bool = False

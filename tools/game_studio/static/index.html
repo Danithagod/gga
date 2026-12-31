@@ -1409,7 +1409,7 @@ async function init() {
   setOptions($('genVp'), VIEWPORTS, '1600x1000');
   setOptions($('impVp'), VIEWPORTS, '1600x1000');
   setOptions($('watchTicks'), [['8', '8 ticks', 'quick'], ['20', '20 ticks'], ['40', '40 ticks', 'default'], ['80', '80 ticks'], ['150', '150 ticks']], '40');
-  setOptions($('watchImageMode'), [['multi_image', 'Two frames (motion)', 'default'], ['single_image', 'Single frame (fastest)'], ['motion_strip', 'Motion strip [Iₜ₋₁|Iₜ]']], 'multi_image');
+  setOptions($('watchImageMode'), [['single_image', 'Single + Ruler & Trails', 'default'], ['multi_image', 'Two frames (legacy)'], ['motion_strip', 'Motion strip [Iₜ₋₁|Iₜ]']], 'single_image');
   setOptions($('watchClockMode'), [['pause_the_clock', 'Pause while thinking', 'fair baseline'], ['realtime_20fps', 'Real-time 20 FPS', 'competition']], 'pause_the_clock');
   setOptions($('vlmCtx'), [['2048', '2,048 tokens'], ['4096', '4,096 tokens', 'default'], ['8192', '8,192 tokens'], ['16384', '16,384 tokens']], '4096');
   setOptions($('vlmReasoning'), [['0', '0 · Fast + JSON thought', 'default'], ['192', '192 · Short <think>'], ['512', '512 · Deep <think>'], ['-1', '-1 · Unlimited <think>']], '0');
@@ -3076,7 +3076,7 @@ async function startWatchAi() {
     const s1ApiKey = $('watchApiKey').value.trim() || null;
     const s2Url = $('watchS2Url').value.trim() || null;
     const s2Model = $('watchS2Model').value.trim() || 'Hcompany/Holo-3.1-35B-A3B';
-    const imageMode = $('watchImageMode').value || 'multi_image';
+    const imageMode = $('watchImageMode').value || 'single_image';
 
     const snap = await post('/api/play/runs', {
       game_id: e.game_id,

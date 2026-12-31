@@ -104,13 +104,18 @@ def test_adaption_sft_dpo_exporters_and_anti_leakage(tmp_path: Path) -> None:
     assert row["image"].startswith("data:image/jpeg;base64,")
     assert "System 1 Reflex Actor" in row["prompt"]
     parsed_completion = json.loads(row["completion"])
-    assert parsed_completion["target_xy"] == [0.74, 0.31]
+    assert parsed_completion["target_xy"] == [740, 310]
+    assert "steps" in parsed_completion and "thought" in parsed_completion
 
     dpo_out = tmp_path / "dpo.jsonl"
     dpo_summary = export_dpo_jsonl(records, dpo_out, arch_target="arch2_s1")
     assert dpo_summary.rows_written == 1
     dpo_row = json.loads(dpo_out.read_text(encoding="utf-8").strip())
     assert "chosen" in dpo_row and "rejected" in dpo_row
+    chosen_obj = json.loads(dpo_row["chosen"])
+    rejected_obj = json.loads(dpo_row["rejected"])
+    assert set(chosen_obj.keys()) == set(rejected_obj.keys()) == {"thought", "target_xy", "steps"}
+    assert rejected_obj["steps"][0]["keys"] == ["ArrowLeft"]
     assert dpo_row["failure_trigger"] == "death"
 
     # Anti-leakage guard MUST block eval_games/ from ever being exported to Adaption

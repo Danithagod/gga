@@ -102,3 +102,63 @@ class SharedBlackboard:
     def reset(self) -> None:
         with self._lock:
             self._snapshot = BlackboardSnapshot(updated_at_monotonic=time.monotonic())
+
+
+@dataclass
+class _ScratchpadRule:
+    key: str
+    rule_text: str
+    strikes: int
+    updated_at: float
+
+
+class FailureScratchpad:
+    """Bounded 8-rule failure memory with 150 s TTL (`Track 11`: strike 1 soft, strike 2+ hard)."""
+
+    def __init__(self, *, max_rules: int = 8, ttl_s: float = 150.0) -> None:
+        self.max_rules = max(1, int(max_rules))
+        self.ttl_s = max(10.0, float(ttl_s))
+        self._lock = threading.Lock()
+        self._rules: dict[str, _ScratchpadRule] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [k for k, r in self._rules.items() if (now - r.updated_at) > self.ttl_s]
+        for k in expired:
+            self._rules.pop(k, None)
+
+    def record_failure(self, key: str, rule_text: str, *, now: float | None = None) -> int:
+        ts = time.monotonic() if now is None else float(now)
+        norm_key = str(key or "").strip().lower()[:64]
+        clean_text = " ".join(str(rule_text or "").split())[:140]
+        if not norm_key or not clean_text:
+            return 0
+        with self._lock:
+            self._prune_locked(ts)
+            if norm_key in self._rules:
+                cur = self._rules[norm_key]
+                cur.strikes += 1
+                cur.rule_text = clean_text
+                cur.updated_at = ts
+                return cur.strikes
+            if len(self._rules) >= self.max_rules:
+                oldest_key = min(self._rules, key=lambda k: self._rules[k].updated_at)
+                self._rules.pop(oldest_key, None)
+            self._rules[norm_key] = _ScratchpadRule(
+                key=norm_key, rule_text=clean_text, strikes=1, updated_at=ts
+            )
+            return 1
+
+    def active_rules(self, *, now: float | None = None) -> list[str]:
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            self._prune_locked(ts)
+            ordered = sorted(self._rules.values(), key=lambda r: (-r.strikes, -r.updated_at))
+            out: list[str] = []
+            for r in ordered:
+                level = "HARD AVOID" if r.strikes >= 2 else "SOFT WARN"
+                out.append(f"[{level} x{r.strikes}] {r.rule_text}")
+            return out
+
+    def reset(self) -> None:
+        with self._lock:
+            self._rules.clear()

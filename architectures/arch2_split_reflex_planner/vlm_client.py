@@ -50,6 +50,12 @@ from gga_core.protocol_helpers import (
     make_motion_strip_jpeg,
     make_sequence_step,
 )
+from gga_core.visual_prompts import (
+    render_coordinate_ruler_overlay,
+    render_labeled_contact_sheet,
+    render_motion_trails_overlay,
+    render_retry_crosshair,
+)
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _THINK_BLOCK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
@@ -62,9 +68,9 @@ SYSTEM1_VLM_SYSTEM_PROMPT = (
     "Strict Rules:\n"
     "- KEEP `thought` ULTRA-SHORT (<=12 words, telegraphic, e.g. 'Active: move right + shoot drone [340,420]'). Never write long paragraphs.\n"
     "- SCORE 0 DOES NOT MEAN MENU! If a character, ship, car, grid, map, or HUD hearts/lives/timer are visible without a blocking centered Start/Play button, the game is ALREADY LIVE — NEVER spam Space/Enter to 'start' an active game; move, aim, click tiles, or shoot to score!\n"
-    "- TRUST THE SCREENSHOT over any stale Coach goal. Your `steps` MUST match your `thought`.\n"
+    "- EPISODE CONTINUITY: The episode never ends early; keep scoring or restart immediately on GAME OVER until remaining_s == 0.\n"
+    "- TRUST THE SCREENSHOT over any stale Coach goal. Use the printed 100..900 border ruler grid directly as your [0..1000] coordinates (0=left/top, 1000=right/bottom). If a red PREV crosshair is drawn, nudge away from that missed spot.\n"
     "- NEVER click Restart/Reset/Menu/Mute HUD buttons or press R/Escape unless GAME OVER / RETRY is explicitly shown.\n"
-    "- All coordinates (target_xy, x, y) are integers in [0,1000] (0=left/top, 1000=right/bottom) of the CURRENT frame.\n"
     "- Output 2 to 4 steps per turn (200 ms each). Omit buttons/x/y on pure keyboard steps; include both x and y whenever buttons is non-empty.\n"
     "Examples:\n"
     '  - Platformer run+jump: [{"keys":["ArrowRight"],"duration_ms":200},{"keys":["ArrowRight","Space"],"duration_ms":200},{"keys":["ArrowRight"],"duration_ms":200}]\n'
@@ -72,10 +78,22 @@ SYSTEM1_VLM_SYSTEM_PROMPT = (
     '  - Click tile/button: [{"buttons":["left"],"x":500,"y":600,"duration_ms":100},{"duration_ms":100}]\n'
 )
 
+SYSTEM1_DSL_SYSTEM_PROMPT = (
+    "You are a fast Generalist Gaming Agent under Kaggle GGA API v1.3.\n"
+    "Reply with ONE terse action line ONLY (no markdown, no explanation), optional `# <=8 words` note:\n"
+    "  click X Y                    (left click at [0..1000] coords)\n"
+    "  rclick X Y                   (right click at [0..1000] coords)\n"
+    "  drag X1 Y1 X2 Y2             (drag in [0..1000] coords)\n"
+    "  seq MS KEYS[; MS KEYS...]    (e.g. `seq 200 ArrowRight; 200 ArrowRight+Space`)\n"
+    "  seq MS KEYS click X Y        (move+aim+fire, e.g. `seq 200 d+Space click 720 310; 200 d click 720 310`)\n"
+    "Rules: Use the 100..900 border ruler directly for [0..1000] coords. SCORE 0 != MENU. "
+    "Episode runs until remaining_s == 0 (restart on GAME OVER). Never press R/Escape during active play.\n"
+)
+
 SYSTEM2_VLM_SYSTEM_PROMPT = (
     "You are System 2 (concise strategic game coach) for a Generalist Gaming Agent. "
-    "Inspect the CURRENT screenshot, Game Description, and Controls, then output ONLY a compact JSON object "
-    "updating Shared Blackboard B_t (keep every field short, <15 words each):\n"
+    "Inspect the labeled multi-frame contact sheet ([1]..[4] NOW), Game Description, and Controls, then output ONLY "
+    "a compact JSON object updating Shared Blackboard B_t (keep every field short, <15 words each):\n"
     "{\n"
     '  "goal": "<immediate active objective for what is CURRENTLY on screen>",\n'
     '  "subgoal_hierarchy": ["immediate_step", "next_step", "scoring_loop"],\n'
@@ -85,6 +103,7 @@ SYSTEM2_VLM_SYSTEM_PROMPT = (
     "}\n"
     "CRITICAL RULES:\n"
     "- SCORE 0 DOES NOT MEAN MENU! Only say the game is on a title/menu screen if a literal centered Title/Start/Play/Deploy overlay blocks the playfield.\n"
+    "- EPISODE CONTINUITY: Episode never ends early; keep scoring or restart immediately on GAME OVER until remaining_s == 0.\n"
     "- If the playable character, ship, car, tile grid, platforms, or HUD hearts/timer are visible, the game is ALREADY LIVE — NEVER tell System 1 to 'start the game' or press Space/Enter/R to start; instruct concrete movement, aiming, or clicking to score!\n"
     "- NEVER tell System 1 to press Restart/R/Escape unless GAME OVER is visible.\n"
     "Output ONLY valid JSON with no markdown fences."
@@ -100,12 +119,15 @@ class VLMHTTPConfig:
     api_key: str | None = None
     api_key_env: str | None = None
     timeout_s: float = 3.0
-    max_tokens: int = 384
+    max_tokens: int = 224
     temperature: float = 0.0
-    image_mode: str = "multi_image"  # "multi_image" | "single_image" | "motion_strip"
-    jpeg_quality: int = 82
+    image_mode: str = "single_image"  # "single_image" (Decoupled Grounding) | "multi_image" | "motion_strip"
+    jpeg_quality: int = 85
     max_image_dim: int = 640
-    strict_json_mode: bool = True
+    enable_visual_overlays: bool = True
+    output_format: str = "json"  # "json" | "dsl"
+    reasoning_effort: str = "off"  # "off" | "low" | "medium" | "high" | "xhigh"
+    strict_json_mode: bool = False  # False avoids vLLM #78399 llguidance+MTP bitmask bug
     enable_thinking: bool = False
     extra_body: dict[str, Any] = field(default_factory=dict)
 
@@ -151,18 +173,33 @@ def encode_frames_for_vlm(
     prev_frame_rgb: np.ndarray | None,
     curr_frame_rgb: np.ndarray,
     *,
-    image_mode: str = "multi_image",
+    image_mode: str = "single_image",
     max_image_dim: int = 640,
-    jpeg_quality: int = 82,
+    jpeg_quality: int = 85,
+    enable_visual_overlays: bool = False,
+    last_click_norm1000: tuple[float, float] | list[float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build OpenAI vision `content` image blocks matching our training export format."""
+    """Build OpenAI vision `content` image blocks (Decoupled Grounding + visual overlays)."""
     curr_small = _resize_rgb_if_needed(curr_frame_rgb, max_image_dim)
-    curr_jpg = encode_rgb_to_image_bytes(curr_small, quality=jpeg_quality)
+    prev_small = _resize_rgb_if_needed(prev_frame_rgb, max_image_dim) if prev_frame_rgb is not None else None
 
-    if prev_frame_rgb is None or image_mode == "single_image":
+    if prev_small is None or image_mode == "single_image":
+        annotated = curr_small
+        if enable_visual_overlays:
+            if prev_small is not None and prev_small.shape == curr_small.shape:
+                annotated = render_motion_trails_overlay([prev_small, curr_small])
+            annotated = render_coordinate_ruler_overlay(annotated, grid_alpha=0.30, show_labels=True)
+            if last_click_norm1000 is not None:
+                annotated = render_retry_crosshair(annotated, last_click_norm1000)
+        curr_jpg = encode_rgb_to_image_bytes(annotated, quality=jpeg_quality)
         return [{"type": "image_url", "image_url": {"url": _jpeg_data_url(curr_jpg)}}]
 
-    prev_small = _resize_rgb_if_needed(prev_frame_rgb, max_image_dim)
+    if enable_visual_overlays:
+        curr_small = render_coordinate_ruler_overlay(curr_small, grid_alpha=0.30, show_labels=True)
+        if last_click_norm1000 is not None:
+            curr_small = render_retry_crosshair(curr_small, last_click_norm1000)
+
+    curr_jpg = encode_rgb_to_image_bytes(curr_small, quality=jpeg_quality)
     prev_jpg = encode_rgb_to_image_bytes(prev_small, quality=jpeg_quality)
 
     if image_mode == "multi_image":
@@ -173,6 +210,112 @@ def encode_frames_for_vlm(
 
     strip_jpg = make_motion_strip_jpeg([prev_jpg, curr_jpg], quality=jpeg_quality)
     return [{"type": "image_url", "image_url": {"url": _jpeg_data_url(strip_jpg)}}]
+
+
+def parse_terse_dsl(
+    raw_text: str,
+    *,
+    viewport: tuple[int, int],
+    horizon_steps: int,
+) -> tuple[tuple[dict[str, Any], ...], tuple[float, float] | None, str]:
+    """Parse terse 1-line System 1 DSL (`click X Y`, `drag X1 Y1 X2 Y2`, `seq 200 d+Space; ...`)."""
+    cleaned = _THINK_BLOCK_RE.sub("", raw_text or "").strip()
+    if not cleaned:
+        raise ValueError("Empty DSL response")
+    # Strip optional code fences
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*|\s*```$", "", cleaned).strip()
+    first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
+    if first_line.startswith("{"):
+        parsed = extract_json_object(cleaned)
+        steps = sanitize_predicted_steps(
+            parsed.get("steps") or parsed.get("action_sequence") or [],
+            viewport=viewport,
+            horizon_steps=horizon_steps,
+            coords_are_norm1000=True,
+        )
+        raw_xy = parsed.get("target_xy")
+        txy = None
+        if isinstance(raw_xy, (list, tuple)) and len(raw_xy) >= 2:
+            tx, ty = float(raw_xy[0]), float(raw_xy[1])
+            if tx > 1.0 or ty > 1.0:
+                tx, ty = tx / 1000.0, ty / 1000.0
+            txy = (float(np.clip(tx, 0.0, 1.0)), float(np.clip(ty, 0.0, 1.0)))
+        return steps, txy, str(parsed.get("thought") or "")[:240]
+
+    thought = ""
+    if "#" in first_line:
+        cmd_part, thought = first_line.split("#", 1)
+        cmd_part = cmd_part.strip()
+        thought = thought.strip()[:240]
+    else:
+        cmd_part = first_line
+
+    raw_steps: list[dict[str, Any]] = []
+    target_xy: tuple[float, float] | None = None
+    low = cmd_part.lower()
+
+    if low in ("skip", "noop", "wait"):
+        raw_steps.append({"keys": [], "buttons": [], "duration_ms": TICK_INTERVAL_MS})
+    elif low.startswith(("click ", "rclick ", "lclick ")):
+        toks = cmd_part.split()
+        if len(toks) >= 3:
+            btn = "right" if toks[0].lower() == "rclick" else "left"
+            x, y = float(toks[1]), float(toks[2])
+            target_xy = (float(np.clip(x / 1000.0, 0.0, 1.0)), float(np.clip(y / 1000.0, 0.0, 1.0)))
+            raw_steps.append({"buttons": [btn], "x": x, "y": y, "duration_ms": 100})
+            raw_steps.append({"duration_ms": 100})
+    elif low.startswith("drag "):
+        toks = cmd_part.split()
+        if len(toks) >= 5:
+            x1, y1, x2, y2 = float(toks[1]), float(toks[2]), float(toks[3]), float(toks[4])
+            target_xy = (float(np.clip(x2 / 1000.0, 0.0, 1.0)), float(np.clip(y2 / 1000.0, 0.0, 1.0)))
+            raw_steps.append({"buttons": ["left"], "x": x1, "y": y1, "duration_ms": 150})
+            raw_steps.append({"buttons": ["left"], "x": x2, "y": y2, "duration_ms": 200})
+            raw_steps.append({"x": x2, "y": y2, "duration_ms": 100})
+    elif low.startswith(("seq ", "key ")):
+        body = cmd_part.split(None, 1)[1] if " " in cmd_part else ""
+        for seg in body.split(";"):
+            toks = seg.strip().split()
+            if not toks:
+                continue
+            dur = TICK_INTERVAL_MS
+            idx = 0
+            if toks[0].isdigit():
+                dur = int(toks[0])
+                idx = 1
+            keys: list[str] = []
+            buttons: list[str] = []
+            x_val: float | None = None
+            y_val: float | None = None
+            while idx < len(toks):
+                tk = toks[idx]
+                if tk.lower() in ("click", "lclick", "rclick") and idx + 2 < len(toks):
+                    buttons = ["right" if tk.lower() == "rclick" else "left"]
+                    x_val, y_val = float(toks[idx + 1]), float(toks[idx + 2])
+                    target_xy = (float(np.clip(x_val / 1000.0, 0.0, 1.0)), float(np.clip(y_val / 1000.0, 0.0, 1.0)))
+                    idx += 3
+                elif tk.lower() in ("wait", "noop", "none", "-"):
+                    idx += 1
+                else:
+                    keys.extend([k for k in tk.split("+") if k])
+                    idx += 1
+            st_dict: dict[str, Any] = {"keys": keys, "buttons": buttons, "duration_ms": dur}
+            if x_val is not None and y_val is not None:
+                st_dict["x"] = x_val
+                st_dict["y"] = y_val
+            raw_steps.append(st_dict)
+
+    if not raw_steps:
+        raise ValueError(f"Could not parse terse DSL reply: {cmd_part[:120]!r}")
+
+    sanitized = sanitize_predicted_steps(
+        raw_steps,
+        viewport=viewport,
+        horizon_steps=horizon_steps,
+        coords_are_norm1000=True,
+    )
+    return sanitized, target_xy, thought or cmd_part[:120]
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -332,16 +475,19 @@ class OpenAICompatibleVLMClient:
         self.last_error: str | None = None
         self._latencies_ms: list[float] = []
 
-    def chat_json(
+    def chat_text(
         self,
         *,
         system_prompt: str,
         user_text: str,
         image_blocks: list[dict[str, Any]],
         max_tokens: int | None = None,
-    ) -> dict[str, Any]:
-        """POST a multimodal chat completion request and parse the returned JSON object."""
+        json_mode: bool = False,
+    ) -> tuple[str, str]:
+        """POST a multimodal chat completion request and return `(text, reasoning)`."""
         content: list[dict[str, Any]] = [{"type": "text", "text": user_text}, *image_blocks]
+        effort = str(self.config.reasoning_effort or "off").strip().lower()
+        thinking_on = bool(self.config.enable_thinking or effort not in ("", "off", "none"))
         payload: dict[str, Any] = {
             "model": self.config.model,
             "temperature": self.config.temperature,
@@ -351,10 +497,12 @@ class OpenAICompatibleVLMClient:
                 {"role": "user", "content": content},
             ],
         }
-        if self.config.strict_json_mode and not self.config.enable_thinking:
+        if json_mode and self.config.strict_json_mode and not thinking_on:
             payload["response_format"] = {"type": "json_object"}
         if self.config.extra_body:
             payload.update(self.config.extra_body)
+        if effort and effort != "off" and "reasoning_effort" not in payload:
+            payload["reasoning_effort"] = effort
 
         headers = {
             "Authorization": f"Bearer {self.config.resolved_api_key()}",
@@ -364,9 +512,11 @@ class OpenAICompatibleVLMClient:
         t0 = time.perf_counter()
         try:
             resp = self._client.post(url, json=payload, headers=headers)
-            # Some local llama.cpp builds reject response_format json_object; retry once without it
-            if resp.status_code == 400 and "response_format" in payload:
-                payload_retry = {k: v for k, v in payload.items() if k != "response_format"}
+            # Gracefully retry without response_format / reasoning_effort if backend rejects them
+            if resp.status_code == 400 and ("response_format" in payload or "reasoning_effort" in payload):
+                payload_retry = {
+                    k: v for k, v in payload.items() if k not in ("response_format", "reasoning_effort")
+                }
                 resp = self._client.post(url, json=payload_retry, headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -384,17 +534,14 @@ class OpenAICompatibleVLMClient:
             else:
                 text = str(raw_content or "")
             reasoning_parts: list[str] = []
-            rc = msg.get("reasoning_content")
-            if isinstance(rc, str) and rc.strip():
-                reasoning_parts.append(rc.strip())
+            # Support BOTH Qwen4 (`reasoning`) and Qwen3.5/DeepSeek (`reasoning_content`)
+            for r_key in ("reasoning", "reasoning_content"):
+                rv = msg.get(r_key)
+                if isinstance(rv, str) and rv.strip():
+                    reasoning_parts.append(rv.strip())
             for m in _THINK_BLOCK_RE.finditer(text):
                 if m.group(1).strip():
                     reasoning_parts.append(m.group(1).strip())
-            parsed = extract_json_object(text)
-            if reasoning_parts and not parsed.get("thought"):
-                parsed["_reasoning"] = " ".join(reasoning_parts)
-            elif reasoning_parts:
-                parsed["_reasoning"] = " ".join(reasoning_parts)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._lock:
                 self.requests_total += 1
@@ -402,7 +549,7 @@ class OpenAICompatibleVLMClient:
                 self._latencies_ms.append(elapsed_ms)
                 if len(self._latencies_ms) > 500:
                     self._latencies_ms = self._latencies_ms[-500:]
-            return parsed
+            return text, " ".join(reasoning_parts)
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             with self._lock:
@@ -413,6 +560,34 @@ class OpenAICompatibleVLMClient:
                 if len(self._latencies_ms) > 500:
                     self._latencies_ms = self._latencies_ms[-500:]
             raise
+
+    def chat_json(
+        self,
+        *,
+        system_prompt: str,
+        user_text: str,
+        image_blocks: list[dict[str, Any]],
+        max_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """POST a multimodal chat completion request and parse the returned JSON object."""
+        text, reasoning = self.chat_text(
+            system_prompt=system_prompt,
+            user_text=user_text,
+            image_blocks=image_blocks,
+            max_tokens=max_tokens,
+            json_mode=True,
+        )
+        try:
+            parsed = extract_json_object(text)
+        except Exception as exc:
+            with self._lock:
+                self.requests_ok = max(0, self.requests_ok - 1)
+                self.requests_failed += 1
+                self.last_error = f"{type(exc).__name__}: {exc}"
+            raise
+        if reasoning:
+            parsed["_reasoning"] = reasoning
+        return parsed
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -471,6 +646,10 @@ class OpenAIVLMSystem1Backend:
         last_action: dict[str, Any] | None = None,
         elapsed_s: float = 0.0,
         stagnant_turns: int = 0,
+        last_click_norm1000: tuple[float, float] | list[float] | None = None,
+        loop_detected: bool = False,
+        is_frozen: bool = False,
+        failure_rules: list[str] | None = None,
     ) -> ReflexPrediction:
         vw, vh = viewport
         info = obs_info or {}
@@ -478,17 +657,22 @@ class OpenAIVLMSystem1Backend:
         controls = str(info.get("controls") or "").strip()
         rem_s = info.get("remaining_s")
         tool_names = ", ".join(t.name for t in tools) if tools else "sequence, click, drag, scroll, press_key, skip"
+        overlay_note = (
+            " Printed 100..900 border ruler & faint grid align 1:1 with [0..1000] coords; colored trails show moving objects."
+            if self.config.enable_visual_overlays
+            else ""
+        )
+        if last_click_norm1000 is not None and self.config.enable_visual_overlays:
+            overlay_note += f" Red PREV crosshair marks last missed click ({int(round(last_click_norm1000[0]))},{int(round(last_click_norm1000[1]))}) — adjust away from it."
         mode_hint = (
-            "Side-by-side motion strip [LEFT=previous frame I_{t-1} | RIGHT=current frame I_t]. "
-            "Ground all coordinates inside the RIGHT (current) half in [0..1000]."
+            "Side-by-side motion strip [LEFT=previous | RIGHT=current]. Ground all coordinates on RIGHT half in [0..1000]."
             if (prev_frame_rgb is not None and self.config.image_mode == "motion_strip")
             else (
-                "Two full frames attached in order: Image 1 = previous frame, Image 2 = CURRENT frame. "
-                "Ground all coordinates on Image 2 (CURRENT frame) in [0..1000]."
-                if prev_frame_rgb is not None
-                else "Single CURRENT frame attached. Ground all coordinates in [0..1000]."
+                "Two full frames attached: Image 1 = previous, Image 2 = CURRENT. Ground on Image 2 in [0..1000]."
+                if (prev_frame_rgb is not None and self.config.image_mode == "multi_image")
+                else "Single CURRENT frame attached (Decoupled Grounding). Ground all coordinates in [0..1000]."
             )
-        )
+        ) + overlay_note
         lines = [
             f"Viewport: {vw}x{vh} | Elapsed: {elapsed_s:.1f}s"
             + (f" | Remaining: {float(rem_s):.0f}s" if isinstance(rem_s, (int, float)) else ""),
@@ -541,15 +725,29 @@ class OpenAIVLMSystem1Backend:
                     copy_st["y"] = max(0, min(1000, int(round(float(st_item["y"]) * 1000.0 / max(vh - 1, 1)))))
                 norm_prefix.append(copy_st)
             lines.append(f"Inflight Prefix ([0..1000]): {json.dumps(norm_prefix)}")
-        if stagnant_turns >= 2:
+        if failure_rules:
+            lines.append("Failure Scratchpad (DO NOT REPEAT): " + " | ".join(failure_rules[:4]))
+        if loop_detected:
+            lines.append(
+                "LOOP WARNING: Playfield frames are repeating cyclically! Break out of this oscillation with a new direction or action."
+            )
+        if is_frozen:
+            lines.append(
+                "FROZEN SCREEN: <0.02% pixels changed for 12+ turns. Check for a Game Over / Restart / Start prompt or try an untried control."
+            )
+        elif stagnant_turns >= 2:
             lines.append(
                 f"WARNING: Screen pixels UNCHANGED for {stagnant_turns} turns! "
                 "Your previous action had ZERO effect. STOP pressing Space/Enter/R to 'start' — the game is likely ALREADY ACTIVE. "
                 "Switch NOW to a DIFFERENT gameplay input from Game Controls (e.g., ArrowRight/d/w/ArrowUp to move, or left-click an active board tile/unit)."
             )
-        lines.append(
-            f"Respond with compact JSON: `thought` (<=12 words), `target_xy` ([x,y] in [0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
-        )
+        use_dsl = str(self.config.output_format or "json").lower() == "dsl"
+        if use_dsl:
+            lines.append("Respond with ONE terse DSL action line (click/rclick/drag/seq) + optional `# <=8 word note`.")
+        else:
+            lines.append(
+                f"Respond with compact JSON: `thought` (<=12 words), `target_xy` ([x,y] in [0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
+            )
         user_text = "\n".join(lines)
         image_blocks = encode_frames_for_vlm(
             prev_frame_rgb,
@@ -557,8 +755,33 @@ class OpenAIVLMSystem1Backend:
             image_mode=self.config.image_mode,
             max_image_dim=self.config.max_image_dim,
             jpeg_quality=self.config.jpeg_quality,
+            enable_visual_overlays=self.config.enable_visual_overlays,
+            last_click_norm1000=last_click_norm1000,
         )
         try:
+            if use_dsl:
+                raw_reply, reasoning = self.client.chat_text(
+                    system_prompt=SYSTEM1_DSL_SYSTEM_PROMPT,
+                    user_text=user_text,
+                    image_blocks=image_blocks,
+                    max_tokens=min(self.config.max_tokens, 96),
+                    json_mode=False,
+                )
+                steps, target_xy, thought = parse_terse_dsl(
+                    raw_reply,
+                    viewport=viewport,
+                    horizon_steps=horizon_steps,
+                )
+                if not thought and reasoning:
+                    thought = reasoning[:240]
+                if not steps:
+                    steps = (make_sequence_step(duration_ms=TICK_INTERVAL_MS),)
+                return ReflexPrediction(
+                    target_xy=target_xy,
+                    steps=steps,
+                    confidence=0.85,
+                    thought=thought,
+                )
             data = self.client.chat_json(
                 system_prompt=SYSTEM1_VLM_SYSTEM_PROMPT,
                 user_text=user_text,
@@ -626,6 +849,8 @@ class OpenAIVLMSystem1Backend:
 class OpenAIVLMSystem2Backend:
     """Real OpenAI-compatible HTTP Async System 2 Strategic Coach for Arch 2."""
 
+    accepts_contact_sheet: bool = True
+
     def __init__(
         self,
         config: VLMHTTPConfig,
@@ -645,8 +870,11 @@ class OpenAIVLMSystem2Backend:
         frame_num: int,
         last_action: dict[str, Any],
         current_blackboard: BlackboardSnapshot,
+        *,
+        contact_frames: list[tuple[np.ndarray, str]] | None = None,
     ) -> dict[str, Any]:
         stagnant = int(info.get("_stagnant_turns") or 0)
+        failure_rules = info.get("_failure_rules") or []
         parts = [
             f"Frame: {frame_num}",
             f"Game Description: {info.get('description', '')}",
@@ -654,12 +882,18 @@ class OpenAIVLMSystem2Backend:
             f"Viewport: {info.get('width', '?')}x{info.get('height', '?')} | Remaining: {info.get('remaining_s', '?')}s",
             f"Last Action Result: {json.dumps(last_action)}",
         ]
+        if contact_frames and len(contact_frames) >= 2:
+            parts.append(
+                f"Attached Image: {len(contact_frames)}-frame white-gutter chronological contact sheet ending at NOW."
+            )
         if current_blackboard.version > 0:
             parts.append(
                 f"Previous Blackboard: goal={current_blackboard.goal!r}, "
                 f"target_spec={current_blackboard.target_spec!r}, "
                 f"key_map={json.dumps(current_blackboard.key_map_dict())}"
             )
+        if failure_rules:
+            parts.append("Failure Scratchpad: " + " | ".join(str(r) for r in failure_rules[:6]))
         if stagnant >= 2:
             parts.append(
                 f"STAGNATION WARNING: Screen pixels have been UNCHANGED for {stagnant} turns! "
@@ -668,13 +902,23 @@ class OpenAIVLMSystem2Backend:
             )
         parts.append("Return compact updated Shared Blackboard JSON.")
         user_text = "\n".join(parts)
-        image_blocks = encode_frames_for_vlm(
-            None,
-            frame_rgb,
-            image_mode="multi_image",
-            max_image_dim=self.config.max_image_dim,
-            jpeg_quality=self.config.jpeg_quality,
-        )
+        if contact_frames and len(contact_frames) >= 2:
+            sheet_rgb = render_labeled_contact_sheet(
+                contact_frames,
+                gutter_px=12,
+                tile_width=min(480, max(240, self.config.max_image_dim)),
+            )
+            sheet_jpg = encode_rgb_to_image_bytes(sheet_rgb, quality=self.config.jpeg_quality)
+            image_blocks = [{"type": "image_url", "image_url": {"url": _jpeg_data_url(sheet_jpg)}}]
+        else:
+            image_blocks = encode_frames_for_vlm(
+                None,
+                frame_rgb,
+                image_mode="single_image",
+                max_image_dim=self.config.max_image_dim,
+                jpeg_quality=self.config.jpeg_quality,
+                enable_visual_overlays=False,
+            )
         try:
             data = self.client.chat_json(
                 system_prompt=SYSTEM2_VLM_SYSTEM_PROMPT,

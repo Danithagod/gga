@@ -86,6 +86,8 @@ class AsyncSystem2Planner:
         self._latest_seq: int = 0
         self._last_planned_seq: int = 0
         self._latest_frame_num: int = 0
+        self._latest_elapsed_s: float = 0.0
+        self._keyframe_ring: list[tuple[np.ndarray, float]] = []
         self._game_epoch: int = 0
         self.stale_updates_dropped: int = 0
 
@@ -107,14 +109,39 @@ class AsyncSystem2Planner:
 
     def submit_observation(self, obs: Observation, *, urgent: bool = False) -> None:
         """Publish latest official observation non-blockingly for System 2."""
+        rgb_for_ring: np.ndarray | None = None
+        elapsed = float(obs.elapsed_s)
         with self._obs_lock:
             self._latest_image = obs.image
             self._latest_info = dict(obs.info or {})
             self._latest_last_action = dict(obs.last_action or {})
             self._latest_frame_num = obs.frame if obs.frame is not None else self._latest_seq
+            self._latest_elapsed_s = elapsed
             self._latest_seq += 1
+            should_sample = (
+                urgent
+                or not self._keyframe_ring
+                or (elapsed - self._keyframe_ring[-1][1]) >= 1.5
+            )
+        if should_sample and obs.image:
+            try:
+                rgb_for_ring = decode_image_bytes_to_rgb(obs.image)
+            except Exception:
+                rgb_for_ring = None
+            if rgb_for_ring is not None:
+                with self._obs_lock:
+                    self._keyframe_ring.append((rgb_for_ring, elapsed))
+                    if len(self._keyframe_ring) > 4:
+                        self._keyframe_ring = self._keyframe_ring[-4:]
         if urgent or self.updates_completed == 0:
             self._wake_event.set()
+
+    def bump_scene_epoch(self) -> int:
+        """Increment epoch on restarts/scene cuts so stale async Coach updates drop cleanly."""
+        with self._obs_lock:
+            self._game_epoch += 1
+            self._keyframe_ring.clear()
+            return self._game_epoch
 
     def step_once_sync(self) -> bool:
         """Execute one strategic planning step synchronously with game-epoch race guard."""
@@ -125,18 +152,41 @@ class AsyncSystem2Planner:
             info = dict(self._latest_info)
             last_action = dict(self._latest_last_action)
             frame_num = self._latest_frame_num
+            now_elapsed = self._latest_elapsed_s
+            ring_copy = list(self._keyframe_ring)
             seq = self._latest_seq
             epoch = self._game_epoch
         frame_rgb = decode_image_bytes_to_rgb(img)
+        if not ring_copy or (now_elapsed - ring_copy[-1][1]) >= 0.05:
+            ring_copy = (ring_copy + [(frame_rgb, now_elapsed)])[-4:]
+        contact_frames: list[tuple[np.ndarray, str]] = []
+        n_kf = len(ring_copy)
+        for idx, (kf_rgb, kf_t) in enumerate(ring_copy, start=1):
+            if idx == n_kf:
+                lbl = f"[{idx}] NOW (t={kf_t:.1f}s)"
+            else:
+                dt = max(0.0, now_elapsed - kf_t)
+                lbl = f"[{idx}] t=-{dt:.1f}s"
+            contact_frames.append((kf_rgb, lbl))
         current = self.blackboard.read()
-        patch = self.backend.plan_update(
-            info=info,
-            frame_rgb=frame_rgb,
-            frame_num=frame_num,
-            last_action=last_action,
-            current_blackboard=current,
-        )
-        # Drop stale plan if a new game started while System 2 was thinking!
+        if getattr(self.backend, "accepts_contact_sheet", False):
+            patch = self.backend.plan_update(
+                info=info,
+                frame_rgb=frame_rgb,
+                frame_num=frame_num,
+                last_action=last_action,
+                current_blackboard=current,
+                contact_frames=contact_frames,
+            )
+        else:
+            patch = self.backend.plan_update(
+                info=info,
+                frame_rgb=frame_rgb,
+                frame_num=frame_num,
+                last_action=last_action,
+                current_blackboard=current,
+            )
+        # Drop stale plan if a new game, restart, or scene cut happened while System 2 thought!
         with self._obs_lock:
             if epoch != self._game_epoch:
                 self.stale_updates_dropped += 1
@@ -159,6 +209,8 @@ class AsyncSystem2Planner:
             self._latest_info = {}
             self._latest_last_action = {}
             self._latest_frame_num = 0
+            self._latest_elapsed_s = 0.0
+            self._keyframe_ring.clear()
             self._last_planned_seq = self._latest_seq
 
     def stop(self, timeout: float = 1.0) -> None:

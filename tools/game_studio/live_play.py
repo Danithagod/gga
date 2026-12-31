@@ -182,7 +182,7 @@ class LivePlaySession:
     s1_url: str | None = DEFAULT_LOCAL_VLM_URL
     use_vlm: bool = True
     headed: bool = False
-    image_mode: str = "multi_image"
+    image_mode: str = "single_image"
     clock_mode: str = "pause_the_clock"
     enable_thinking: bool = False
     max_ticks: int = 40
@@ -294,7 +294,7 @@ class LivePlayManager:
         s2_url: str | None = None,
         s2_model: str = "Hcompany/Holo-3.1-35B-A3B",
         s2_api_key: str | None = None,
-        image_mode: str = "multi_image",
+        image_mode: str = "single_image",
         max_image_dim: int = 640,
         clock_mode: str = "pause_the_clock",
         enable_thinking: bool = False,

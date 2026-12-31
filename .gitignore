@@ -18,8 +18,9 @@ htmlcov/
 node_modules/
 package-lock.json
 
-# Documentation & Markdown files (kept locally, excluded from GitHub)
+# Documentation, local deep research archives & Markdown files (kept locally, excluded from GitHub)
 docs/
+research/
 *.md
 
 # Environments, secrets, logs & temp files
