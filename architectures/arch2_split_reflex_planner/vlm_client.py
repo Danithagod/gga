@@ -57,35 +57,36 @@ _VALID_BUTTONS = frozenset({"left", "middle", "right"})
 
 SYSTEM1_VLM_SYSTEM_PROMPT = (
     "You are an expert Generalist Gaming Agent playing a live browser game under Kaggle GGA API v1.3.\n"
-    "Read the Game Description, Controls, Strategic Plan, and screenshot carefully, then output ONLY a valid JSON object:\n"
-    '{"thought":"<1-2 concise sentences: screen state, player & target/hazard positions in [0..1000], and exact controls chosen>","target_xy":[500,500],"steps":[...]}\n'
-    "Rules:\n"
-    "- Your `steps` MUST match your `thought`! If your thought says to press Space/Enter/ArrowRight/D/W, put them in `keys` — NEVER emit mouse `buttons` when a keyboard key is needed.\n"
-    "- TRUST THE CURRENT SCREENSHOT above any stale goal: if the character, platforms, arena, or score HUD is visible (no blocking Title overlay), the game is ALREADY ACTIVE — move, jump, aim, collect, and score!\n"
+    "Output ONLY a compact valid JSON object (NO markdown, NO extra text):\n"
+    '{"thought":"<MAX 12 WORDS: state + target [x,y] + action>","target_xy":[500,500],"steps":[...]}\n'
+    "Strict Rules:\n"
+    "- KEEP `thought` ULTRA-SHORT (<=12 words, telegraphic, e.g. 'Active: move right + shoot drone [340,420]'). Never write long paragraphs.\n"
+    "- SCORE 0 DOES NOT MEAN MENU! If a character, ship, car, grid, map, or HUD hearts/lives/timer are visible without a blocking centered Start/Play button, the game is ALREADY LIVE — NEVER spam Space/Enter to 'start' an active game; move, aim, click tiles, or shoot to score!\n"
+    "- TRUST THE SCREENSHOT over any stale Coach goal. Your `steps` MUST match your `thought`.\n"
     "- NEVER click Restart/Reset/Menu/Mute HUD buttons or press R/Escape unless GAME OVER / RETRY is explicitly shown.\n"
     "- All coordinates (target_xy, x, y) are integers in [0,1000] (0=left/top, 1000=right/bottom) of the CURRENT frame.\n"
-    "- Output 2 to 4 steps per turn (200 ms each) for smooth motion. Examples:\n"
-    '  - Press Space to start/jump: [{"keys":["Space"],"duration_ms":200},{"duration_ms":100}]\n'
-    '  - Run right & jump (platformer): [{"keys":["ArrowRight"],"duration_ms":200},{"keys":["ArrowRight","Space"],"duration_ms":200},{"keys":["ArrowRight"],"duration_ms":200}]\n'
-    '  - Move + Aim + Shoot: [{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200},{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200}]\n'
-    '  - Click a visible button (only when clicking is needed): [{"buttons":["left"],"x":500,"y":600,"duration_ms":100},{"duration_ms":100}]\n'
-    "- Omit buttons/x/y on pure keyboard steps. When buttons is non-empty, ALWAYS include both x and y.\n"
+    "- Output 2 to 4 steps per turn (200 ms each). Omit buttons/x/y on pure keyboard steps; include both x and y whenever buttons is non-empty.\n"
+    "Examples:\n"
+    '  - Platformer run+jump: [{"keys":["ArrowRight"],"duration_ms":200},{"keys":["ArrowRight","Space"],"duration_ms":200},{"keys":["ArrowRight"],"duration_ms":200}]\n'
+    '  - Shooter move+aim+fire: [{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200},{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200}]\n'
+    '  - Click tile/button: [{"buttons":["left"],"x":500,"y":600,"duration_ms":100},{"duration_ms":100}]\n'
 )
 
 SYSTEM2_VLM_SYSTEM_PROMPT = (
-    "You are System 2 (strategic game coach) for a Generalist Gaming Agent. "
-    "Inspect the CURRENT screenshot, Game Description, Controls, and last action outcome, then output ONLY "
-    "a compact JSON object updating the Shared Blackboard B_t for THIS exact game:\n"
+    "You are System 2 (concise strategic game coach) for a Generalist Gaming Agent. "
+    "Inspect the CURRENT screenshot, Game Description, and Controls, then output ONLY a compact JSON object "
+    "updating Shared Blackboard B_t (keep every field short, <15 words each):\n"
     "{\n"
-    '  "goal": "<concise immediate objective for what is CURRENTLY on screen>",\n'
+    '  "goal": "<immediate active objective for what is CURRENTLY on screen>",\n'
     '  "subgoal_hierarchy": ["immediate_step", "next_step", "scoring_loop"],\n'
-    '  "target_spec": "<exact visual button, enemy, collectible, or platform to move/aim toward>",\n'
+    '  "target_spec": "<exact visual enemy, collectible, tile, or Start button>",\n'
     '  "key_map": {"move_left": "<key>", "move_right": "<key>", "move_up": "<key>", "move_down": "<key>", "action": "<key_or_left_click>"},\n'
-    '  "reflect_notes": "<short tactical advice using exact controls from brief>"\n'
+    '  "reflect_notes": "<short tactical tip using exact controls from brief>"\n'
     "}\n"
-    "CRITICAL: Only say the game is on a menu/title screen if a literal Title/Start/Play overlay is blocking the game. "
-    "NEVER instruct System 1 to press Restart/R/Escape unless GAME OVER is visible. "
-    "If the playable character, arena, platforms, or HUD score are visible, the game is ALREADY ACTIVE — instruct System 1 to move, collect, dodge, aim, and score!\n"
+    "CRITICAL RULES:\n"
+    "- SCORE 0 DOES NOT MEAN MENU! Only say the game is on a title/menu screen if a literal centered Title/Start/Play/Deploy overlay blocks the playfield.\n"
+    "- If the playable character, ship, car, tile grid, platforms, or HUD hearts/timer are visible, the game is ALREADY LIVE — NEVER tell System 1 to 'start the game' or press Space/Enter/R to start; instruct concrete movement, aiming, or clicking to score!\n"
+    "- NEVER tell System 1 to press Restart/R/Escape unless GAME OVER is visible.\n"
     "Output ONLY valid JSON with no markdown fences."
 )
 
@@ -499,12 +500,18 @@ class OpenAIVLMSystem1Backend:
             lines.append(f"Game Controls: {controls[:550]}")
         lines.append(f"Available Official Tools: {tool_names}")
         if blackboard.version > 0:
-            lines.append(f"Strategic Goal: {blackboard.goal}")
-            lines.append(f"Subgoals: {list(blackboard.subgoal_hierarchy)}")
-            lines.append(f"Visual Target Spec: {blackboard.target_spec}")
+            suppress_stale_menu = stagnant_turns >= 2 and blackboard.is_menu_goal()
+            if suppress_stale_menu:
+                lines.append(
+                    "Strategic Goal: Game is ALREADY ACTIVE (ignore stale start-screen plan) — use movement/aim/click controls to score!"
+                )
+            else:
+                lines.append(f"Strategic Goal: {blackboard.goal}")
+                lines.append(f"Subgoals: {list(blackboard.subgoal_hierarchy)}")
+                lines.append(f"Visual Target Spec: {blackboard.target_spec}")
+                if blackboard.reflect_notes:
+                    lines.append(f"Coach Notes: {blackboard.reflect_notes}")
             lines.append(f"Suggested Key Map: {json.dumps(blackboard.key_map_dict())}")
-            if blackboard.reflect_notes:
-                lines.append(f"Coach Notes: {blackboard.reflect_notes}")
         if held:
             held_norm: dict[str, Any] = {
                 "keys": list(held.get("keys") or []),
@@ -536,12 +543,12 @@ class OpenAIVLMSystem1Backend:
             lines.append(f"Inflight Prefix ([0..1000]): {json.dumps(norm_prefix)}")
         if stagnant_turns >= 2:
             lines.append(
-                f"WARNING: Screen pixels have NOT changed for {stagnant_turns} turns! "
-                "Your previous action had ZERO effect. Try a COMPLETELY DIFFERENT input now "
-                "(e.g., if you clicked, press Space or ArrowRight/D/W; if you pressed a key, try another key or click the center)."
+                f"WARNING: Screen pixels UNCHANGED for {stagnant_turns} turns! "
+                "Your previous action had ZERO effect. STOP pressing Space/Enter/R to 'start' — the game is likely ALREADY ACTIVE. "
+                "Switch NOW to a DIFFERENT gameplay input from Game Controls (e.g., ArrowRight/d/w/ArrowUp to move, or left-click an active board tile/unit)."
             )
         lines.append(
-            f"Respond with JSON containing `thought`, `target_xy` ([0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
+            f"Respond with compact JSON: `thought` (<=12 words), `target_xy` ([x,y] in [0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
         )
         user_text = "\n".join(lines)
         image_blocks = encode_frames_for_vlm(
@@ -565,6 +572,8 @@ class OpenAIVLMSystem1Backend:
             )
             target_xy: tuple[float, float] | None = None
             raw_xy = data.get("target_xy")
+            if isinstance(raw_xy, dict) and "x" in raw_xy and "y" in raw_xy:
+                raw_xy = [raw_xy["x"], raw_xy["y"]]
             if isinstance(raw_xy, (list, tuple)) and len(raw_xy) >= 2:
                 try:
                     tx, ty = float(raw_xy[0]), float(raw_xy[1])
@@ -637,18 +646,28 @@ class OpenAIVLMSystem2Backend:
         last_action: dict[str, Any],
         current_blackboard: BlackboardSnapshot,
     ) -> dict[str, Any]:
-        user_text = (
-            f"Frame: {frame_num}\n"
-            f"Game Description: {info.get('description', '')}\n"
-            f"Controls: {info.get('controls', '')}\n"
-            f"Viewport: {info.get('width', '?')}x{info.get('height', '?')} | "
-            f"Remaining: {info.get('remaining_s', '?')}s\n"
-            f"Last Action Result: {json.dumps(last_action)}\n"
-            f"Current Blackboard: goal={current_blackboard.goal!r}, "
-            f"target_spec={current_blackboard.target_spec!r}, "
-            f"key_map={json.dumps(current_blackboard.key_map_dict())}\n"
-            "Return updated Shared Blackboard JSON."
-        )
+        stagnant = int(info.get("_stagnant_turns") or 0)
+        parts = [
+            f"Frame: {frame_num}",
+            f"Game Description: {info.get('description', '')}",
+            f"Controls: {info.get('controls', '')}",
+            f"Viewport: {info.get('width', '?')}x{info.get('height', '?')} | Remaining: {info.get('remaining_s', '?')}s",
+            f"Last Action Result: {json.dumps(last_action)}",
+        ]
+        if current_blackboard.version > 0:
+            parts.append(
+                f"Previous Blackboard: goal={current_blackboard.goal!r}, "
+                f"target_spec={current_blackboard.target_spec!r}, "
+                f"key_map={json.dumps(current_blackboard.key_map_dict())}"
+            )
+        if stagnant >= 2:
+            parts.append(
+                f"STAGNATION WARNING: Screen pixels have been UNCHANGED for {stagnant} turns! "
+                "The previous plan had ZERO effect. Abandon any 'start game / menu' assumption — "
+                "set an active gameplay goal using concrete movement or click controls from Controls."
+            )
+        parts.append("Return compact updated Shared Blackboard JSON.")
+        user_text = "\n".join(parts)
         image_blocks = encode_frames_for_vlm(
             None,
             frame_rgb,

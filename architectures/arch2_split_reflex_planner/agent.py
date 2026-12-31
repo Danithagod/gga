@@ -163,7 +163,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 model=system1_model,
                 api_key=s1_key,
                 timeout_s=system1_timeout_s,
-                max_tokens=768 if enable_thinking else 384,
+                max_tokens=640 if enable_thinking else 224,
                 temperature=0.1 if enable_thinking else 0.0,
                 image_mode=image_mode,
                 max_image_dim=max_image_dim,
@@ -225,8 +225,12 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         self._last_s2_turn = 0
         self.system2.submit_observation(obs, urgent=True)
 
-    def _scene_changed_significantly(self, obs: Observation) -> bool:
-        """Fast downsampled L1 check to detect menu->active / dialogue / game-over transitions."""
+    def _scene_changed_significantly(self, obs: Observation, *, sensitive: bool = False) -> bool:
+        """Fast downsampled pixel check to detect menu->active / dialogue / game-over transitions.
+
+        Uses both changed-pixel fraction and mean L1 so dark-background games where
+        dismissing a title overlay shifts only 2-10% of pixels still trigger a Coach refresh.
+        """
         if not obs.image:
             return False
         try:
@@ -235,8 +239,12 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             if self._last_s2_thumb is None or self._last_s2_thumb.shape != thumb.shape:
                 self._last_s2_thumb = thumb
                 return True
-            diff = float(abs(thumb - self._last_s2_thumb).mean())
-            if diff >= 16.0:
+            abs_diff = abs(thumb - self._last_s2_thumb)
+            mean_l1 = float(abs_diff.mean())
+            changed_frac = float((abs_diff.mean(axis=-1) > 12.0).mean())
+            thresh_frac = 0.02 if sensitive else 0.08
+            thresh_l1 = 2.5 if sensitive else 10.0
+            if changed_frac >= thresh_frac or mean_l1 >= thresh_l1:
                 self._last_s2_thumb = thumb
                 return True
         except Exception:
@@ -245,18 +253,45 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
 
     def decide(self, obs: Observation, tools: list[ToolSpec]) -> Action:
         refused_prev = bool(obs.last_action and obs.last_action.get("ok") is False)
-        scene_shifted = (self._game_turn - self._last_s2_turn >= 2) and self._scene_changed_significantly(obs)
-        self.system2.submit_observation(obs, urgent=(refused_prev or scene_shifted))
+        cur_snap = self.blackboard.read()
+        menu_goal_active = cur_snap.is_menu_goal()
+        stagnant = self.system1.stagnant_turns
+        min_gap = 1 if menu_goal_active else 2
+        scene_shifted = (
+            (self._game_turn - self._last_s2_turn >= min_gap)
+            and self._scene_changed_significantly(obs, sensitive=menu_goal_active)
+        )
+        stuck_needs_coach = stagnant >= 3 and (self._game_turn - self._last_s2_turn >= 2)
+
+        # Pass pixel-derived stagnation count (100% official-pixel only) so System 2 can pivot out of loops
+        s2_obs = obs
+        if stagnant >= 2 and isinstance(obs.info, dict):
+            s2_info = dict(obs.info)
+            s2_info["_stagnant_turns"] = stagnant
+            s2_obs = Observation(
+                image=obs.image,
+                elapsed_s=obs.elapsed_s,
+                info=s2_info,
+                frame=obs.frame,
+                frames=obs.frames,
+                held=obs.held,
+                program=obs.program,
+                program_left_s=obs.program_left_s,
+                last_action=obs.last_action,
+            )
+
+        self.system2.submit_observation(s2_obs, urgent=(refused_prev or scene_shifted or stuck_needs_coach))
         if not self.config.enable_async_thread and (
             self._game_turn == 1
             or scene_shifted
             or refused_prev
-            or (self._game_turn - self._last_s2_turn) >= 15
+            or stuck_needs_coach
+            or (self._game_turn - self._last_s2_turn) >= 8
         ):
             if self.system2.step_once_sync():
                 self._last_s2_turn = self._game_turn
                 if self._last_s2_thumb is None:
-                    self._scene_changed_significantly(obs)
+                    self._scene_changed_significantly(obs, sensitive=False)
 
         force = self._force_splice_next or refused_prev
         self._force_splice_next = False

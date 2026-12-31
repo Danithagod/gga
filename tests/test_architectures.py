@@ -239,3 +239,138 @@ def test_persistent_multi_game_reset_relaunch_and_official_loader() -> None:
     finally:
         if hasattr(loaded, "close"):
             loaded.close()
+
+
+def test_arch2_anti_stale_menu_coach_and_terse_vlm_prompts() -> None:
+    import io
+    from PIL import Image
+
+    from architectures.arch2_split_reflex_planner.blackboard import BlackboardSnapshot
+    from architectures.arch2_split_reflex_planner.vlm_client import (
+        OpenAIVLMSystem1Backend,
+        OpenAIVLMSystem2Backend,
+        VLMHTTPConfig,
+    )
+    from gga_core.official import Observation, tools as official_tools
+
+    # 1. Default Blackboard must NOT look like a menu goal; menu goals must be detected accurately
+    default_snap = BlackboardSnapshot()
+    assert default_snap.is_menu_goal() is False
+    menu_snap = BlackboardSnapshot(goal="Start the game by pressing Space", version=1)
+    assert menu_snap.is_menu_goal() is True
+    active_snap = BlackboardSnapshot(goal="Shoot red drones and collect amber cells", version=2)
+    assert active_snap.is_menu_goal() is False
+
+    # 2. Sensitive dark-background title dismissal (~4% pixel shift) immediately refreshes System 2 on turn 2
+    def _jpg(arr: np.ndarray) -> bytes:
+        buf = io.BytesIO()
+        Image.fromarray(arr.astype(np.uint8), mode="RGB").save(buf, format="JPEG", quality=90)
+        return buf.getvalue()
+
+    frame_title = np.full((160, 160, 3), 10, dtype=np.uint8)
+    frame_title[60:95, 50:110, :] = 220  # small bright title overlay (~8% pixels)
+    frame_active = np.full((160, 160, 3), 10, dtype=np.uint8)
+    frame_active[80:90, 80:90, 1] = 240  # small green player avatar (overall mean L1 diff < 16!)
+
+    s2_calls: list[dict] = []
+
+    class _FakeS2:
+        def plan_update(self, info, frame_rgb, frame_num, last_action, current_blackboard):
+            s2_calls.append({"frame_num": frame_num, "stagnant": info.get("_stagnant_turns", 0)})
+            if len(s2_calls) == 1:
+                return {"goal": "Press Space to start game", "subgoal_hierarchy": ("exit_menu",)}
+            return {"goal": "Move green avatar toward orbs", "subgoal_hierarchy": ("collect_orbs",)}
+
+    cfg = Arch2Config(enable_async_thread=False)
+    agent = SplitReflexPlannerAgent(config=cfg, system2_backend=_FakeS2())
+    try:
+        t_specs = list(official_tools(640, 640))
+        o1 = Observation(image=_jpg(frame_title), elapsed_s=0.0, info={"width": 640, "height": 640}, frame=0)
+        o2 = Observation(image=_jpg(frame_active), elapsed_s=0.2, info={"width": 640, "height": 640}, frame=4)
+        agent.step(o1, t_specs)
+        assert len(s2_calls) == 1
+        assert agent.blackboard.read().is_menu_goal() is True
+
+        # Turn 2: dark-background menu cleared -> must flush stale menu goal immediately!
+        agent.step(o2, t_specs)
+        assert len(s2_calls) == 2
+        assert agent.blackboard.read().is_menu_goal() is False
+        assert "green avatar" in agent.blackboard.read().goal
+    finally:
+        agent.close()
+
+    # 3. System 1 suppresses stale menu goal on stagnation, enforces terse thoughts, and parses dict target_xy
+    captured_prompts: list[dict] = []
+
+    class _FakeClient:
+        def chat_json(self, *, system_prompt, user_text, image_blocks, max_tokens=None):
+            captured_prompts.append({"system": system_prompt, "user": user_text})
+            return {
+                "thought": "Active: run right + jump to envelope [620,410]",
+                "target_xy": {"x": 620, "y": 410},
+                "steps": [{"keys": ["ArrowRight"], "duration_ms": 200}],
+            }
+
+        def stats(self):
+            return {"requests_ok": len(captured_prompts)}
+
+        def close(self):
+            pass
+
+    s1 = OpenAIVLMSystem1Backend(
+        VLMHTTPConfig(base_url="http://127.0.0.1:8080/v1", model="test"),
+        client=_FakeClient(),
+    )
+    pred = s1.predict_chunk(
+        prev_frame_rgb=frame_active,
+        curr_frame_rgb=frame_active,
+        blackboard=menu_snap,
+        inflight_prefix=(),
+        horizon_steps=3,
+        viewport=(960, 640),
+        tools=list(official_tools(960, 640)),
+        stagnant_turns=3,
+    )
+    assert pred.target_xy == pytest.approx((0.62, 0.41), abs=1e-3)
+    assert "SCORE 0 DOES NOT MEAN MENU" in captured_prompts[0]["system"]
+    assert "MAX 12 WORDS" in captured_prompts[0]["system"]
+    assert "ALREADY ACTIVE (ignore stale start-screen plan)" in captured_prompts[0]["user"]
+    assert "Press Space to start" not in captured_prompts[0]["user"]
+
+    # 4. System 2 injects STAGNATION WARNING when stagnant >= 2 and omits version-0 self-echo
+    s2_prompts: list[str] = []
+
+    class _FakeS2Client:
+        def chat_json(self, *, system_prompt, user_text, image_blocks, max_tokens=None):
+            s2_prompts.append(user_text)
+            return {"goal": "Run right across platforms"}
+
+        def stats(self):
+            return {}
+
+        def close(self):
+            pass
+
+    s2_http = OpenAIVLMSystem2Backend(
+        VLMHTTPConfig(base_url="http://127.0.0.1:8080/v1", model="test"),
+        client=_FakeS2Client(),
+    )
+    s2_http.plan_update(
+        info={"description": "Platformer", "controls": "ArrowRight / Space", "_stagnant_turns": 0},
+        frame_rgb=frame_active,
+        frame_num=0,
+        last_action={},
+        current_blackboard=default_snap,
+    )
+    assert "Previous Blackboard" not in s2_prompts[0]
+
+    s2_http.plan_update(
+        info={"description": "Platformer", "controls": "ArrowRight / Space", "_stagnant_turns": 3},
+        frame_rgb=frame_active,
+        frame_num=12,
+        last_action={},
+        current_blackboard=menu_snap,
+    )
+    assert "STAGNATION WARNING" in s2_prompts[1]
+    assert "Previous Blackboard" in s2_prompts[1]
+

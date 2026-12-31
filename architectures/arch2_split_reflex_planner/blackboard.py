@@ -5,18 +5,26 @@ B_t = (goal, subgoal_hierarchy, target_spec, key_map, reflect_notes)
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass
+
+_MENU_GOAL_RE = re.compile(
+    r"\b(?:start\s+(?:the\s+)?game|title\s+screen|exit_menu|dismiss\s+(?:start\s+)?menu|"
+    r"click\s+(?:start|play|deploy|descend)|press\s+(?:space|enter)\s+to\s+(?:start|begin|initiate)|"
+    r"initialize\s+game|begin\s+gameplay|enter\s+active\s+play)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
 class BlackboardSnapshot:
     """Immutable snapshot of Shared Blackboard B_t read lock-free by System 1."""
 
-    goal: str = "Start game and discover scoring mechanics"
-    subgoal_hierarchy: tuple[str, ...] = ("exit_menu", "track_objective", "avoid_hazards")
-    target_spec: str = "brightest objective or start button"
+    goal: str = "Play the active game objective and maximize score"
+    subgoal_hierarchy: tuple[str, ...] = ("play_objective", "collect_and_score", "avoid_hazards")
+    target_spec: str = "primary playable target, collectible, enemy, or Start button only if a title overlay blocks play"
     key_map: tuple[tuple[str, str], ...] = (
         ("move_right", "ArrowRight"),
         ("move_left", "ArrowLeft"),
@@ -24,12 +32,22 @@ class BlackboardSnapshot:
         ("move_down", "ArrowDown"),
         ("action", "Space"),
     )
-    reflect_notes: str = "Initial exploration."
+    reflect_notes: str = ""
     version: int = 0
     updated_at_monotonic: float = 0.0
 
     def key_map_dict(self) -> dict[str, str]:
         return dict(self.key_map)
+
+    def is_menu_goal(self) -> bool:
+        """True when the current Blackboard goal/subgoal still talks about starting/exiting a menu."""
+        if _MENU_GOAL_RE.search(self.goal or ""):
+            return True
+        if self.subgoal_hierarchy and _MENU_GOAL_RE.search(self.subgoal_hierarchy[0]):
+            return True
+        if self.reflect_notes and _MENU_GOAL_RE.search(self.reflect_notes):
+            return True
+        return False
 
 
 class SharedBlackboard:
