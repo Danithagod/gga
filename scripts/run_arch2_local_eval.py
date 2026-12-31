@@ -42,6 +42,7 @@ from gga_core.base import SafeOfficialAgent  # noqa: E402
 from gga_core.dataset import SubgoalNode, TrajectoryRecord, TrajectoryStep  # noqa: E402
 from gga_core.protocol_helpers import Genre, Phase  # noqa: E402
 from tools.game_studio.catalog import StudioCatalog, sanitize_public_brief_text  # noqa: E402
+from tools.game_studio.replays import ReplayRecorder  # noqa: E402
 from training.adaption.export import export_sft_train_val_jsonl  # noqa: E402
 
 
@@ -70,6 +71,7 @@ def eval_staged_game(
     s1_timeout_s: float = 20.0,
     headless: bool = True,
     capture_frames_dir: Path | None = None,
+    record_video: bool = True,
 ) -> tuple[dict[str, Any], TrajectoryRecord | None]:
     """Run live Arch 2 (`llama-server`) on one staged training game and record telemetry."""
     entry = catalog.get_entry(game_id)
@@ -133,11 +135,35 @@ def eval_staged_game(
     first_img = b""
     error_msg: str | None = None
     prev_frame_path: str | None = None
+    recorder: ReplayRecorder | None = (
+        ReplayRecorder(
+            catalog.workspace_dir / "replays",
+            game_id=entry.game_id,
+            title=entry.title,
+            viewport=(entry.viewport[0], entry.viewport[1]),
+            model=s1_model,
+            clock_mode=clock_mode,
+            source="benchmark",
+        )
+        if record_video
+        else None
+    )
+    replay_meta: dict[str, Any] | None = None
 
     try:
         obs = harness.reset()
         first_img = obs.image
         tools = harness.tools()
+        if recorder is not None:
+            recorder.add_frame(
+                obs.image,
+                tick=0,
+                max_ticks=max(1, ticks),
+                score=0.0,
+                delta_score=0.0,
+                phase="menu",
+                thought="Initial frame before tick 1",
+            )
         for step_idx in range(max(1, ticks)):
             frame_paths: list[str] = []
             if frames_out is not None:
@@ -148,17 +174,27 @@ def eval_staged_game(
                 frame_paths.append(str(fp))
                 prev_frame_path = str(fp)
 
+            t_dec = time.perf_counter()
             action = safe.step(obs, tools)
+            dec_ms = round((time.perf_counter() - t_dec) * 1000.0, 1)
             tool_counts[action.tool] = tool_counts.get(action.tool, 0) + 1
             if action.tool == "sequence":
                 steps = action.params.get("steps") or []
                 first_step = steps[0] if steps and isinstance(steps[0], dict) else {}
-                lbl = "+".join(first_step.get("keys") or []) or (
-                    "+".join(first_step.get("buttons") or []) + "_click"
-                    if first_step.get("buttons")
+                act_sum = {
+                    "tool": "sequence",
+                    "keys": list(first_step.get("keys") or []),
+                    "buttons": list(first_step.get("buttons") or []),
+                    "x": first_step.get("x"),
+                    "y": first_step.get("y"),
+                }
+                lbl = "+".join(act_sum["keys"]) or (
+                    "+".join(act_sum["buttons"]) + "_click"
+                    if act_sum["buttons"]
                     else "noop"
                 )
             else:
+                act_sum = {"tool": action.tool, "keys": [], "buttons": []}
                 lbl = action.tool
             action_labels[lbl] = action_labels.get(lbl, 0) + 1
 
@@ -171,6 +207,7 @@ def eval_staged_game(
             next_obs, reward, done, info = harness.step(action)
             ts = info.get("train_state")
             score_now = float(ts.score) if ts is not None else final_score
+            delta_now = round(score_now - prev_score, 2)
             if score_now > prev_score:
                 score_gain_ticks += 1
             prev_score = score_now
@@ -183,6 +220,29 @@ def eval_staged_game(
                     game_overs += 1
                 prev_game_over = bool(ts.game_over)
             max_vis_delta = max(max_vis_delta, _frame_diff_pct(first_img, next_obs.image))
+
+            if recorder is not None:
+                diag_now = agent.diagnostics()
+                s1_now = diag_now.get("s1_vlm_stats") or {}
+                recorder.add_frame(
+                    next_obs.image,
+                    tick=step_idx + 1,
+                    max_ticks=max(1, ticks),
+                    score=score_now,
+                    delta_score=delta_now,
+                    phase=final_phase,
+                    game_over=bool(ts.game_over) if ts is not None else False,
+                    action_summary=act_sum,
+                    target_xy=list(pred_now.target_xy) if (pred_now is not None and pred_now.target_xy is not None) else None,
+                    player_xy=list(ts.player_xy) if (ts is not None and ts.player_xy) else None,
+                    goal_xy=list(ts.goal_xy) if (ts is not None and ts.goal_xy) else None,
+                    thought=str(diag_now.get("last_thought") or ""),
+                    blackboard_goal=str(diag_now.get("blackboard_goal") or ""),
+                    decision_ms=dec_ms,
+                    vlm_requests_ok=int(s1_now.get("requests_ok") or 0),
+                    vlm_fallbacks=int(s1_now.get("fallback_count") or 0),
+                    vlm_last_error=s1_now.get("last_error"),
+                )
 
             if frames_out is not None:
                 seq_steps = (
@@ -221,6 +281,8 @@ def eval_staged_game(
     except Exception as exc:
         error_msg = f"{type(exc).__name__}: {exc}"
     finally:
+        if recorder is not None:
+            replay_meta = recorder.finish(status="failed" if error_msg else "completed")
         summary = safe.summary()
         safe.close()
         harness.close()
@@ -257,6 +319,8 @@ def eval_staged_game(
         "tool_counts": tool_counts,
         "top_actions": dict(sorted(action_labels.items(), key=lambda kv: -kv[1])[:5]),
         "sample_thoughts": sample_thoughts[:2] + (sample_thoughts[-2:] if len(sample_thoughts) > 2 else []),
+        "replay_id": replay_meta["replay_id"] if replay_meta else None,
+        "replay_video_url": replay_meta["video_url"] if replay_meta else None,
         "error": error_msg,
     }
 
@@ -295,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--thinking", action="store_true")
     parser.add_argument("--s1-timeout", type=float, default=20.0)
     parser.add_argument("--headed", action="store_true", help="Show visible Chromium desktop window while evaluating.")
+    parser.add_argument("--no-video", action="store_true", help="Skip recording annotated MP4 replay videos into Studio.")
     parser.add_argument("--distill-smoke", action="store_true", help="Verify Trajectory -> Filter -> motion_strip SFT JSONL export.")
     parser.add_argument("--out-json", default="studio_workspace/arch2_train_games_baseline.json")
     args = parser.parse_args(argv)
@@ -331,6 +396,7 @@ def main(argv: list[str] | None = None) -> int:
             s1_timeout_s=args.s1_timeout,
             headless=not args.headed,
             capture_frames_dir=frames_dir,
+            record_video=not args.no_video,
         )
         results.append(res)
         if rec is not None:

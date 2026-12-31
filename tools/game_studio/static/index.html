@@ -494,12 +494,40 @@
 
   /* ── Inspector ──────────────────────────────────────────────────────── */
   .inspect { grid-area: inspect; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .tabs { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 0 14px 12px; padding: 3px; border-radius: 11px; background: var(--well); }
-  .tab { min-height: 30px; padding: 0 4px; border-radius: 8px; background: transparent; color: var(--muted); }
+  .tabs { flex: none; display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; margin: 0 14px 12px; padding: 3px; border-radius: 11px; background: var(--well); }
+  .tab { min-height: 30px; padding: 0 4px; border-radius: 8px; background: transparent; color: var(--muted); font-size: var(--fs-xs); }
   .tab:hover:not(.active) { background: transparent; color: var(--text); }
   .tab.active { background: var(--raised-2); color: var(--text); }
   .tab.flag::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--train); }
   .tab.busy::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--train); animation: breathe 1.5s ease-in-out infinite; }
+
+  /* Replays */
+  .replay-scope { display: flex; align-items: center; gap: 6px; }
+  .replay-scope .seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--well); border: 1px solid var(--line); }
+  .replay-scope .seg button { min-height: 24px; padding: 0 9px; border-radius: 6px; background: transparent; color: var(--muted); font-size: var(--fs-xs); }
+  .replay-scope .seg button.on { background: var(--raised-2); color: var(--text); }
+  .replay-video { width: 100%; border-radius: 10px; background: #0c0e13; border: 1px solid var(--line); display: block; max-height: 300px; }
+  .replay-ctrl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--muted); }
+  .replay-ctrl .push { margin-left: auto; }
+  .replay-ctrl button.spd.on { background: var(--raised-2); color: var(--text); border-color: var(--line-strong); }
+  .replay-list { display: flex; flex-direction: column; gap: 6px; max-height: 170px; overflow: hidden auto; overscroll-behavior: contain; min-width: 0; }
+  button.replay-item { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; height: auto; min-width: 0; min-height: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--well); cursor: pointer; text-align: left; white-space: normal; justify-content: stretch; }
+  button.replay-item:hover { border-color: var(--line-strong); background: var(--raised); }
+  button.replay-item.active { border-color: rgba(56, 189, 248, 0.55); background: rgba(14, 34, 48, 0.45); }
+  button.replay-item > div { min-width: 0; }
+  button.replay-item b { display: block; font-size: var(--fs-xs); font-weight: 650; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.replay-item small { display: block; font-size: 11px; color: var(--muted); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tick-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow: hidden auto; overscroll-behavior: contain; min-width: 0; }
+  button.tick-row { flex: none; display: flex; flex-direction: column; gap: 4px; width: 100%; height: auto; min-width: 0; min-height: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--well); cursor: pointer; text-align: left; white-space: normal; align-items: stretch; justify-content: flex-start; }
+  button.tick-row:hover { border-color: var(--line-strong); background: var(--raised); }
+  button.tick-row.now { border-color: rgba(56, 189, 248, 0.65); background: rgba(14, 34, 48, 0.55); }
+  button.tick-row.gain { border-left: 3px solid var(--pass); }
+  button.tick-row.err { border-left: 3px solid var(--fail); }
+  .tick-head { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; font: 600 11px var(--mono); color: var(--text-2); white-space: nowrap; }
+  .tick-head .act { color: #7dd3fc; margin-left: auto; max-width: 55%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tick-head .gain-pill { color: var(--pass); }
+  .tick-thought { width: 100%; min-width: 0; font-size: 11.5px; font-weight: 450; color: var(--muted); line-height: 1.38; white-space: normal; overflow-wrap: anywhere; }
+  button.tick-row.now .tick-thought { color: var(--text-2); }
 
   .tab-body { flex: 1; min-height: 0; display: none; flex-direction: column; gap: 12px; margin-top: -4px; padding: 4px 14px 14px; overflow: hidden auto; overscroll-behavior: contain; }
   .tab-body.active { display: flex; }
@@ -802,6 +830,7 @@
           <span class="ai-stats" id="aiPlayStats">Starting Playwright…</span>
           <div class="ai-actions">
             <button class="small danger" id="aiPlayStopBtn" onclick="stopWatchAi()">Stop</button>
+            <button class="small" id="aiPlayReplayBtn" onclick="openLatestWatchReplay()" hidden>Watch replay</button>
             <button class="small primary" id="aiPlayAgainBtn" onclick="openWatchModal()" hidden>Watch again</button>
             <button class="small quiet" id="aiPlayCloseBtn" onclick="closeWatchAiOverlay()" hidden>Back to game</button>
           </div>
@@ -832,6 +861,7 @@
   <aside class="inspect" aria-label="Inspector">
     <div class="tabs" role="tablist" aria-label="Inspector">
       <button class="tab active" role="tab" id="tabbtn-qa" aria-controls="tab-qa" aria-selected="true" data-tab="qa" onclick="switchTab('qa')">Checks</button>
+      <button class="tab" role="tab" id="tabbtn-replays" aria-controls="tab-replays" aria-selected="false" tabindex="-1" data-tab="replays" onclick="switchTab('replays')">Replays</button>
       <button class="tab" role="tab" id="tabbtn-agent" aria-controls="tab-agent" aria-selected="false" tabindex="-1" data-tab="agent" onclick="switchTab('agent')">Agent</button>
       <button class="tab" role="tab" id="tabbtn-code" aria-controls="tab-code" aria-selected="false" tabindex="-1" data-tab="code" onclick="switchTab('code')">Code</button>
       <button class="tab" role="tab" id="tabbtn-brief" aria-controls="tab-brief" aria-selected="false" tabindex="-1" data-tab="brief" onclick="switchTab('brief')">Brief</button>
@@ -862,6 +892,44 @@
       <section class="sec box">
         <div class="sec-head"><h3>Console errors</h3><button class="quiet small" id="clearErrBtn" onclick="clearConsoleErrors()" hidden>Clear</button></div>
         <div class="codeish clean" id="errLog">No errors since this game loaded.</div>
+      </section>
+    </div>
+
+    <div class="tab-body" id="tab-replays" role="tabpanel" aria-labelledby="tabbtn-replays">
+      <section class="sec box">
+        <div class="sec-head">
+          <h3>Gameplay videos</h3>
+          <div class="replay-scope">
+            <div class="seg" role="group" aria-label="Replay scope">
+              <button type="button" id="repScopeGame" class="on" onclick="setReplayScope('game')">This game</button>
+              <button type="button" id="repScopeAll" onclick="setReplayScope('all')">All games</button>
+            </div>
+            <button class="quiet small" type="button" onclick="loadReplays(true)">Refresh</button>
+          </div>
+        </div>
+        <p class="hint" id="replayEmpty">No gameplay videos recorded yet. Run Watch AI or a benchmark to capture annotated MP4 replays automatically.</p>
+        <div class="replay-list" id="replayList" hidden></div>
+      </section>
+
+      <section class="sec box" id="replayPlayerBox" hidden>
+        <div class="sec-head">
+          <h3 id="replayTitle">Replay</h3>
+          <span id="replayMeta"></span>
+        </div>
+        <video id="replayVideo" class="replay-video" controls playsinline preload="metadata"></video>
+        <div class="replay-ctrl">
+          <span>Speed</span>
+          <button type="button" class="small spd" data-spd="0.5" onclick="setReplaySpeed(0.5)">0.5×</button>
+          <button type="button" class="small spd on" data-spd="1" onclick="setReplaySpeed(1)">1×</button>
+          <button type="button" class="small spd" data-spd="2" onclick="setReplaySpeed(2)">2×</button>
+          <a id="replayDownload" class="linklike push" href="#" download>Download MP4</a>
+          <button type="button" class="quiet small" id="replayDeleteBtn" onclick="deleteSelectedReplay()">Delete</button>
+        </div>
+        <div class="sec-head" style="margin-top:4px;">
+          <h3>Tick timeline</h3>
+          <span>Click any tick to jump video</span>
+        </div>
+        <div class="tick-list" id="replayTimeline"></div>
       </section>
     </div>
 
@@ -1745,6 +1813,8 @@ function renderActiveGame() {
   renderDraftNote();
   S.codeTabDirty = true;
   if (S.activeTab === 'code') hydrateCodeAndDiff();
+  if (S.activeTab === 'replays') loadReplays(false);
+  else refreshReplayCounts();
   renderLiveTelemetry(true);
   syncRun();
   renderAgent();
@@ -2565,6 +2635,7 @@ function switchTab(name) {
   });
   document.querySelectorAll('.tab-body').forEach(b => b.classList.toggle('active', b.id === `tab-${name}`));
   if (name === 'qa') renderLiveTelemetry(true);
+  if (name === 'replays') loadReplays(false);
   if (name === 'code' && loaded()) hydrateCodeAndDiff();
   if (name === 'agent') scrollFeed(); // It cannot scroll while the tab is hidden.
 }
@@ -3059,6 +3130,8 @@ function attachWatchStream(runId) {
       S.watchActive = false;
       es.close();
       if (S.watchSource === es) S.watchSource = null;
+      refreshReplayCounts();
+      if (S.activeTab === 'replays') loadReplays(true);
     }
     applyWatchFrame(snap);
     renderWatchControls();
@@ -3149,8 +3222,194 @@ function renderWatchBar(snap) {
   $('aiPlayStats').textContent = parts.join(' · ');
   $('aiPlayStats').title = snap.vlm_last_error ? `${parts.join(' · ')} — ${snap.vlm_last_error}` : parts.join(' · ');
   $('aiPlayStopBtn').hidden = !running;
+  $('aiPlayReplayBtn').hidden = running || !snap.replay_id;
   $('aiPlayAgainBtn').hidden = running;
   $('aiPlayCloseBtn').hidden = running;
+}
+
+/* ── GAMEPLAY REPLAY VIDEOS (MP4 + TICK TIMELINE) ───────────────────── */
+S.replayScope = 'game';
+S.replays = [];
+S.replayCounts = {};
+S.selectedReplay = null;
+S.replayDetail = null;
+
+function setReplayScope(scope) {
+  S.replayScope = scope === 'all' ? 'all' : 'game';
+  $('repScopeGame').classList.toggle('on', S.replayScope === 'game');
+  $('repScopeAll').classList.toggle('on', S.replayScope === 'all');
+  loadReplays(true);
+}
+
+async function refreshReplayCounts() {
+  try {
+    const data = await api('/api/replays?limit=1');
+    S.replayCounts = data.counts_by_game || {};
+    updateReplaysTabLabel();
+  } catch (_) {}
+}
+
+function updateReplaysTabLabel() {
+  const n = S.selectedId ? (S.replayCounts[S.selectedId] || 0) : 0;
+  $('tabbtn-replays').textContent = n > 0 ? `Replays (${n})` : 'Replays';
+}
+
+async function loadReplays(forceSelectLatest = false, targetKey = null) {
+  try {
+    const qs = S.replayScope === 'game' && S.selectedId
+      ? `?game_id=${encodeURIComponent(S.selectedId)}&limit=30`
+      : '?limit=60';
+    const data = await api(`/api/replays${qs}`);
+    S.replays = data.replays || [];
+    S.replayCounts = data.counts_by_game || {};
+    updateReplaysTabLabel();
+    renderReplayList();
+    if (!S.replays.length) {
+      S.selectedReplay = null;
+      S.replayDetail = null;
+      $('replayPlayerBox').hidden = true;
+      return;
+    }
+    const curKey = S.selectedReplay ? `${S.selectedReplay.game_id}/${S.selectedReplay.replay_id}` : null;
+    const match = (targetKey && S.replays.find(r => `${r.game_id}/${r.replay_id}` === targetKey))
+      || (!forceSelectLatest && curKey && S.replays.find(r => `${r.game_id}/${r.replay_id}` === curKey))
+      || S.replays[0];
+    if (match) await selectReplay(match.game_id, match.replay_id, Boolean(targetKey));
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderReplayList() {
+  const list = $('replayList');
+  const empty = $('replayEmpty');
+  empty.hidden = S.replays.length > 0;
+  list.hidden = S.replays.length === 0;
+  const curKey = S.selectedReplay ? `${S.selectedReplay.game_id}/${S.selectedReplay.replay_id}` : '';
+  setHtml(list, S.replays.map(r => {
+    const key = `${r.game_id}/${r.replay_id}`;
+    const mdl = shortModelName(r.model || 'Arch 2');
+    const src = r.source === 'benchmark' ? 'bench' : 'watch';
+    const clk = r.clock_mode === 'realtime_20fps' ? '20FPS' : 'pause';
+    const head = S.replayScope === 'all' ? `${r.title || r.game_id} · ${mdl}` : `${mdl} · ${src}`;
+    const sub = `score ${Number(r.max_score || 0).toFixed(0)} · ${r.ticks || 0}t · ${clk} · ${ago(r.created_at)}`;
+    return `<button type="button" class="replay-item${key === curKey ? ' active' : ''}" onclick="selectReplay('${escapeHtml(r.game_id)}','${escapeHtml(r.replay_id)}',false)">
+      <div><b>${escapeHtml(head)}</b><small>${escapeHtml(sub)}</small></div>
+      <span class="tag ${Number(r.max_score || 0) > 0 ? 'pass' : ''}">${Number(r.max_score || 0).toFixed(0)}</span>
+    </button>`;
+  }).join(''));
+}
+
+async function selectReplay(gameId, replayId, autoPlay = false) {
+  try {
+    const detail = await api(`/api/replays/${encodeURIComponent(gameId)}/${encodeURIComponent(replayId)}`);
+    S.selectedReplay = { game_id: gameId, replay_id: replayId };
+    S.replayDetail = detail;
+    renderReplayList();
+    renderReplayPlayer(detail, autoPlay);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderReplayPlayer(detail, autoPlay = false) {
+  $('replayPlayerBox').hidden = false;
+  const mdl = shortModelName(detail.model || 'Arch 2');
+  $('replayTitle').textContent = `${detail.title || detail.game_id} · ${mdl}`;
+  const kb = Math.round((detail.video_size_bytes || 0) / 1024);
+  $('replayMeta').textContent = `score ${Number(detail.max_score || 0).toFixed(0)} · ${detail.ticks || 0} ticks · ${detail.duration_s || 0}s · ${kb} KB`;
+  const vid = $('replayVideo');
+  const src = `${detail.video_url}?t=${Math.round(detail.created_at || Date.now())}`;
+  if (vid.getAttribute('src') !== src) {
+    vid.src = src;
+    vid.load();
+  }
+  const dl = $('replayDownload');
+  dl.href = detail.video_url;
+  dl.setAttribute('download', `${detail.game_id}_${detail.replay_id}${detail.video_ext || '.mp4'}`);
+
+  const tl = detail.timeline || [];
+  setHtml($('replayTimeline'), tl.map((t, i) => {
+    const cls = ['tick-row'];
+    if (Number(t.delta_score || 0) > 0) cls.push('gain');
+    if (t.error || t.game_over) cls.push('err');
+    const gain = Number(t.delta_score || 0) > 0 ? `<span class="gain-pill">+${Number(t.delta_score).toFixed(0)}</span>` : '';
+    const note = t.error ? `⚠ ${t.error}` : (t.thought || t.goal || '');
+    return `<button type="button" class="${cls.join(' ')}" data-idx="${i}" data-t="${Number(t.time_s || 0)}" onclick="seekReplayTick(${Number(t.time_s || 0)}, ${i})">
+      <div class="tick-head">
+        <span>T${String(t.tick).padStart(2, '0')}</span>
+        <span>${Number(t.score || 0).toFixed(0)}</span>
+        ${gain}
+        <span>${t.ms ? Math.round(t.ms) + 'ms' : ''}</span>
+        <span class="act">${escapeHtml(t.action || 'init')}</span>
+      </div>
+      ${note ? `<div class="tick-thought">${escapeHtml(note)}</div>` : ''}
+    </button>`;
+  }).join(''));
+
+  if (autoPlay) vid.play().catch(() => {});
+}
+
+function setReplaySpeed(spd) {
+  $('replayVideo').playbackRate = spd;
+  document.querySelectorAll('.replay-ctrl .spd').forEach(b => b.classList.toggle('on', Number(b.dataset.spd) === spd));
+}
+
+function seekReplayTick(timeS, idx) {
+  const vid = $('replayVideo');
+  vid.currentTime = Math.max(0, Number(timeS) || 0);
+  highlightReplayTick(idx);
+  vid.pause();
+}
+
+function highlightReplayTick(activeIdx) {
+  document.querySelectorAll('#replayTimeline .tick-row').forEach((row, i) => {
+    row.classList.toggle('now', i === activeIdx);
+  });
+}
+
+$('replayVideo').addEventListener('timeupdate', () => {
+  const tl = S.replayDetail?.timeline;
+  if (!tl?.length) return;
+  const t = $('replayVideo').currentTime;
+  let active = 0;
+  for (let i = 0; i < tl.length; i++) {
+    if (Number(tl[i].time_s || 0) <= t + 0.08) active = i;
+    else break;
+  }
+  highlightReplayTick(active);
+});
+
+async function deleteSelectedReplay() {
+  if (!S.selectedReplay) return;
+  const { game_id, replay_id } = S.selectedReplay;
+  try {
+    await api(`/api/replays/${encodeURIComponent(game_id)}/${encodeURIComponent(replay_id)}`, { method: 'DELETE' });
+    toast('Replay deleted.');
+    S.selectedReplay = null;
+    S.replayDetail = null;
+    await loadReplays(true);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function openLatestWatchReplay() {
+  const snap = S.watchRun;
+  if (!snap?.replay_id) return;
+  closeWatchAiOverlay();
+  S.replayScope = 'game';
+  $('repScopeGame').classList.add('on');
+  $('repScopeAll').classList.remove('on');
+  S.activeTab = 'replays';
+  document.querySelectorAll('.tab').forEach(t => {
+    const on = t.dataset.tab === 'replays';
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll('.tab-body').forEach(b => b.classList.toggle('active', b.id === 'tab-replays'));
+  await loadReplays(true, `${snap.game_id}/${snap.replay_id}`);
 }
 
 function renderWatchControls() {

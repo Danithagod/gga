@@ -39,6 +39,7 @@ from tools.game_studio.live_play import (
     probe_local_vlm,
 )
 from tools.game_studio.pi_bridge import ConcurrentRunError, PiOrchestrator
+from tools.game_studio.replays import ReplayStore, find_ffmpeg
 from tools.game_studio.spend_ledger import SpendLedger
 from tools.game_studio.verifier import playwright_available, run_static_qa
 from tools.game_studio.vlm_runtime import LocalVlmRuntime
@@ -251,6 +252,7 @@ class StartLivePlayRequest(BaseModel):
     headed: bool = False
     latency_ticks: int = Field(default=0, ge=0, le=2)
     s1_timeout_s: float = Field(default=25.0, ge=1.0, le=120.0)
+    record_video: bool = True
 
 
 class VlmSettingsRequest(BaseModel):
@@ -306,6 +308,7 @@ def create_app(
     coder = StudioCodingAgent(cat, pi_orchestrator=pi_orch)
     live_play = live_play_manager or LivePlayManager(cat)
     vlm_rt = vlm_runtime or LocalVlmRuntime(cat.workspace_dir)
+    replays = ReplayStore(cat.workspace_dir / "replays")
     app = FastAPI(title="GGA Game Studio", version="0.3.0")
 
     # Start Pi model discovery in the background so the first run does not wait for it
@@ -884,6 +887,7 @@ def create_app(
                 headed=req.headed,
                 latency_ticks=req.latency_ticks,
                 s1_timeout_s=req.s1_timeout_s,
+                record_video=req.record_video,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -936,6 +940,48 @@ def create_app(
             return live_play.stop_run(run_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ── Annotated Gameplay Replay Videos (MP4/WebM + Tick Timeline) ───────
+
+    @app.get("/api/replays")
+    def list_replays(game_id: str | None = None, limit: int = 40) -> dict[str, Any]:
+        try:
+            return {
+                "replays": replays.list_replays(game_id=game_id, limit=limit),
+                "counts_by_game": replays.counts_by_game(),
+                "ffmpeg_available": bool(find_ffmpeg()),
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/replays/{game_id}/{replay_id}")
+    def get_replay_detail(game_id: str, replay_id: str) -> dict[str, Any]:
+        try:
+            return replays.get_replay(game_id, replay_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/replays/{game_id}/{replay_id}/video")
+    def get_replay_video(game_id: str, replay_id: str) -> FileResponse:
+        try:
+            vp, media_type = replays.video_path(game_id, replay_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return FileResponse(vp, media_type=media_type, filename=vp.name)
+
+    @app.delete("/api/replays/{game_id}/{replay_id}")
+    def delete_replay(game_id: str, replay_id: str) -> dict[str, Any]:
+        try:
+            ok = replays.delete_replay(game_id, replay_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Replay '{game_id}/{replay_id}' not found.")
+        return {"ok": True, "game_id": game_id, "replay_id": replay_id}
 
     # ── Local VLM Server Control & Hardware Resource Monitor ──────────────
 

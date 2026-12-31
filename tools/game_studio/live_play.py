@@ -32,6 +32,7 @@ from env.playwright_harness import ClockMode, HarnessConfig, PlaywrightGGAHarnes
 from eval_games.readers import get_eval_reader
 from gga_core.base import SafeOfficialAgent
 from tools.game_studio.catalog import StudioCatalog, sanitize_public_brief_text
+from tools.game_studio.replays import ReplayRecorder
 
 DEFAULT_LOCAL_VLM_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_LOCAL_VLM_MODEL = "Qwen/Qwen3.5-4B"
@@ -210,6 +211,9 @@ class LivePlaySession:
     latest_frame_b64: str | None = None
     frame_seq: int = 0
     action_log: list[dict[str, Any]] = field(default_factory=list)
+    record_video: bool = True
+    replay_id: str | None = None
+    replay_video_url: str | None = None
 
     def to_snapshot(self, *, include_frame: bool = True) -> dict[str, Any]:
         d = asdict(self)
@@ -298,6 +302,7 @@ class LivePlayManager:
         headed: bool = False,
         latency_ticks: int = 0,
         s1_timeout_s: float = 25.0,
+        record_video: bool = True,
     ) -> dict[str, Any]:
         entry = self.catalog.get_entry(game_id)
         # Stop any previous live watch session cleanly first
@@ -343,6 +348,7 @@ class LivePlayManager:
             clock_mode=clock_mode,
             enable_thinking=bool(enable_thinking),
             max_ticks=max(1, min(200, int(ticks))),
+            record_video=bool(record_video),
         )
         handle = _LiveHandle(state)
         with self._lock:
@@ -371,6 +377,7 @@ class LivePlayManager:
                 "headed": bool(headed),
                 "latency_ticks": max(0, min(2, int(latency_ticks))),
                 "s1_timeout_s": float(s1_timeout_s),
+                "record_video": bool(record_video),
             },
             name=f"studio-live-play-{run_id}",
             daemon=True,
@@ -423,11 +430,13 @@ class LivePlayManager:
         headed: bool,
         latency_ticks: int,
         s1_timeout_s: float,
+        record_video: bool,
     ) -> None:
         st = handle.state
         harness: Any = None
         safe: SafeOfficialAgent | None = None
         agent: Any = None
+        recorder: ReplayRecorder | None = None
         try:
             entry = self.catalog.get_entry(st.game_id)
             entry_html, serve_root = self.catalog.entry_file_path(st.game_id)
@@ -496,12 +505,34 @@ class LivePlayManager:
             obs = harness.reset()
             tools = harness.tools()
 
+            if record_video:
+                recorder = ReplayRecorder(
+                    self.catalog.workspace_dir / "replays",
+                    game_id=st.game_id,
+                    title=st.title,
+                    viewport=(st.viewport[0], st.viewport[1]),
+                    model=st.model,
+                    clock_mode=clock_mode,
+                    source="watch_ai",
+                    replay_id=st.run_id,
+                )
+                recorder.add_frame(
+                    obs.image,
+                    tick=0,
+                    max_ticks=st.max_ticks,
+                    score=0.0,
+                    delta_score=0.0,
+                    phase="menu",
+                    thought="Initial frame before tick 1",
+                )
+
             with handle.lock:
                 st.status = "running"
                 st.latest_frame_b64 = _frame_data_url(obs.image)
                 st.frame_seq += 1
             handle.notify()
 
+            prev_score_val = 0.0
             for tick_idx in range(1, st.max_ticks + 1):
                 if handle.stop_event.is_set():
                     break
@@ -541,9 +572,33 @@ class LivePlayManager:
                 ts = step_info.get("train_state")
                 best_eval = step_info.get("best_eval_score")
                 score_val = float(ts.score) if ts is not None else (float(best_eval) if best_eval is not None else st.score)
+                delta_score_val = round(score_val - prev_score_val, 2)
+                prev_score_val = score_val
                 phase_val = ts.phase.value if ts is not None else "active"
+                game_over_val = bool(ts.game_over) if ts is not None else False
                 player_xy = [round(float(ts.player_xy[0]), 3), round(float(ts.player_xy[1]), 3)] if (ts and ts.player_xy) else None
                 goal_xy = [round(float(ts.goal_xy[0]), 3), round(float(ts.goal_xy[1]), 3)] if (ts and ts.goal_xy) else None
+
+                if recorder is not None:
+                    recorder.add_frame(
+                        obs.image,
+                        tick=tick_idx,
+                        max_ticks=st.max_ticks,
+                        score=score_val,
+                        delta_score=delta_score_val,
+                        phase=phase_val,
+                        game_over=game_over_val,
+                        action_summary=act_sum,
+                        target_xy=target_xy,
+                        player_xy=player_xy,
+                        goal_xy=goal_xy,
+                        thought=str(diag.get("last_thought") or ""),
+                        blackboard_goal=str(diag.get("blackboard_goal") or ""),
+                        decision_ms=dec_ms,
+                        vlm_requests_ok=int(s1_stats.get("requests_ok") or 0),
+                        vlm_fallbacks=int(s1_stats.get("fallback_count") or 0),
+                        vlm_last_error=s1_stats.get("last_error"),
+                    )
 
                 # Update headed desktop Chromium HUD after capture so the user sees live AI telemetry
                 if headed and page is not None:
@@ -610,8 +665,24 @@ class LivePlayManager:
                 st.thinking = False
                 st.status = "stopped" if handle.stop_event.is_set() else "completed"
                 st.finished_at = time.time()
+            if recorder is not None:
+                meta = recorder.finish(status=st.status)
+                if meta:
+                    with handle.lock:
+                        st.replay_id = str(meta["replay_id"])
+                        st.replay_video_url = str(meta["video_url"])
+            with handle.lock:
                 st.frame_seq += 1
         except Exception as exc:
+            if recorder is not None:
+                try:
+                    meta = recorder.finish(status="failed")
+                    if meta:
+                        with handle.lock:
+                            st.replay_id = str(meta["replay_id"])
+                            st.replay_video_url = str(meta["video_url"])
+                except Exception:
+                    pass
             with handle.lock:
                 st.thinking = False
                 st.status = "failed"
@@ -619,6 +690,11 @@ class LivePlayManager:
                 st.finished_at = time.time()
                 st.frame_seq += 1
         finally:
+            if recorder is not None:
+                try:
+                    recorder.finish(status=st.status)
+                except Exception:
+                    pass
             if safe is not None:
                 try:
                     safe.close()
