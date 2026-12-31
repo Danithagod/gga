@@ -41,7 +41,7 @@ from env.playwright_harness import ClockMode, HarnessConfig, PlaywrightGGAHarnes
 from gga_core.base import SafeOfficialAgent  # noqa: E402
 from gga_core.dataset import SubgoalNode, TrajectoryRecord, TrajectoryStep  # noqa: E402
 from gga_core.protocol_helpers import Genre, Phase  # noqa: E402
-from tools.game_studio.catalog import StudioCatalog  # noqa: E402
+from tools.game_studio.catalog import StudioCatalog, sanitize_public_brief_text  # noqa: E402
 from training.adaption.export import export_sft_train_val_jsonl  # noqa: E402
 
 
@@ -61,10 +61,13 @@ def eval_staged_game(
     s1_model: str,
     s2_url: str | None = None,
     s2_model: str = "Qwen/Qwen4-35B-A3B",
-    ticks: int = 15,
-    latency_ticks: int = 1,
-    image_mode: str = "motion_strip",
-    s1_timeout_s: float = 8.0,
+    ticks: int = 25,
+    latency_ticks: int = 0,
+    image_mode: str = "single_image",
+    max_image_dim: int = 640,
+    clock_mode: str = "pause_the_clock",
+    enable_thinking: bool = False,
+    s1_timeout_s: float = 20.0,
     headless: bool = True,
     capture_frames_dir: Path | None = None,
 ) -> tuple[dict[str, Any], TrajectoryRecord | None]:
@@ -74,8 +77,9 @@ def eval_staged_game(
         raise ValueError(f"Refusing to run train-game eval/distillation on read-only/eval game '{game_id}'.")
 
     html_path, serve_root = catalog.entry_file_path(game_id)
+    cm = ClockMode.REALTIME_20FPS if clock_mode == ClockMode.REALTIME_20FPS.value else ClockMode.PAUSE_THE_CLOCK
     cfg = HarnessConfig(
-        clock_mode=ClockMode.PAUSE_THE_CLOCK,
+        clock_mode=cm,
         viewport=(entry.viewport[0], entry.viewport[1]),
         full_viewport=entry.full_viewport,
         headless=headless,
@@ -84,8 +88,8 @@ def eval_staged_game(
     )
     harness = PlaywrightGGAHarness(
         html_path,
-        description=entry.description or entry.title,
-        controls=entry.controls or "Click or Space to start; Arrow keys / WASD / Mouse.",
+        description=sanitize_public_brief_text(entry.description or entry.title),
+        controls=sanitize_public_brief_text(entry.controls or "Click or Space to start; Arrow keys / WASD / Mouse."),
         game_id=entry.game_id,
         title=entry.title,
         genre=entry.genre,
@@ -99,8 +103,12 @@ def eval_staged_game(
         system2_url=s2_url,
         system2_model=s2_model,
         image_mode=image_mode,
+        max_image_dim=max_image_dim,
         enable_async_thread=False,
+        enable_thinking=enable_thinking,
+        self_coach_system2=True,
         system1_timeout_s=s1_timeout_s,
+        system2_timeout_s=max(s1_timeout_s, 20.0),
     )
     safe = SafeOfficialAgent(agent, strict_validate=True)
 
@@ -110,8 +118,15 @@ def eval_staged_game(
 
     t0 = time.perf_counter()
     tool_counts: dict[str, int] = {}
+    action_labels: dict[str, int] = {}
+    sample_thoughts: list[str] = []
     traj_steps: list[TrajectoryStep] = []
     max_score = 0.0
+    final_score = 0.0
+    prev_score = 0.0
+    score_gain_ticks = 0
+    game_overs = 0
+    prev_game_over = False
     final_phase = "menu"
     phases_seen: set[str] = set()
     max_vis_delta = 0.0
@@ -135,13 +150,38 @@ def eval_staged_game(
 
             action = safe.step(obs, tools)
             tool_counts[action.tool] = tool_counts.get(action.tool, 0) + 1
+            if action.tool == "sequence":
+                steps = action.params.get("steps") or []
+                first_step = steps[0] if steps and isinstance(steps[0], dict) else {}
+                lbl = "+".join(first_step.get("keys") or []) or (
+                    "+".join(first_step.get("buttons") or []) + "_click"
+                    if first_step.get("buttons")
+                    else "noop"
+                )
+            else:
+                lbl = action.tool
+            action_labels[lbl] = action_labels.get(lbl, 0) + 1
+
+            pred_now = agent.system1.last_prediction
+            if pred_now is not None and pred_now.thought:
+                t_clean = pred_now.thought.strip()
+                if not sample_thoughts or sample_thoughts[-1] != t_clean:
+                    sample_thoughts.append(t_clean)
+
             next_obs, reward, done, info = harness.step(action)
             ts = info.get("train_state")
-            score_now = float(ts.score) if ts is not None else max_score
+            score_now = float(ts.score) if ts is not None else final_score
+            if score_now > prev_score:
+                score_gain_ticks += 1
+            prev_score = score_now
+            final_score = score_now
             max_score = max(max_score, score_now)
             if ts is not None:
                 final_phase = ts.phase.value
                 phases_seen.add(final_phase)
+                if ts.game_over and not prev_game_over:
+                    game_overs += 1
+                prev_game_over = bool(ts.game_over)
             max_vis_delta = max(max_vis_delta, _frame_diff_pct(first_img, next_obs.image))
 
             if frames_out is not None:
@@ -205,11 +245,18 @@ def eval_staged_game(
         "vlm_last_error": s1_stats.get("last_error"),
         "refusals": harness.executor.total_refusals,
         "skips": harness.executor.total_skips,
+        "clock_mode": clock_mode,
+        "image_mode": image_mode,
         "max_score": round(max_score, 2),
+        "final_score": round(final_score, 2),
+        "score_gain_ticks": score_gain_ticks,
+        "game_overs": game_overs,
         "phases_seen": sorted(phases_seen),
         "final_phase": final_phase,
         "visual_delta_pct": max_vis_delta,
         "tool_counts": tool_counts,
+        "top_actions": dict(sorted(action_labels.items(), key=lambda kv: -kv[1])[:5]),
+        "sample_thoughts": sample_thoughts[:2] + (sample_thoughts[-2:] if len(sample_thoughts) > 2 else []),
         "error": error_msg,
     }
 
@@ -239,11 +286,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--s1-model", default="Qwen/Qwen3.5-4B")
     parser.add_argument("--s2-url", default=None)
     parser.add_argument("--s2-model", default="Qwen/Qwen4-35B-A3B")
-    parser.add_argument("--games", nargs="*", default=None, help="Staged game IDs (default: up to 4 QA-passing games).")
-    parser.add_argument("--ticks", type=int, default=12)
-    parser.add_argument("--latency-ticks", type=int, default=1)
-    parser.add_argument("--image-mode", default="motion_strip", choices=["motion_strip", "multi_image"])
-    parser.add_argument("--s1-timeout", type=float, default=10.0)
+    parser.add_argument("--games", nargs="*", default=None, help="Staged game IDs (default: up to 8 QA-passing games).")
+    parser.add_argument("--ticks", type=int, default=25)
+    parser.add_argument("--latency-ticks", type=int, default=0)
+    parser.add_argument("--image-mode", default="single_image", choices=["single_image", "multi_image", "motion_strip"])
+    parser.add_argument("--max-image-dim", type=int, default=640)
+    parser.add_argument("--clock-mode", default="pause_the_clock", choices=["pause_the_clock", "realtime_20fps"])
+    parser.add_argument("--thinking", action="store_true")
+    parser.add_argument("--s1-timeout", type=float, default=20.0)
     parser.add_argument("--headed", action="store_true", help="Show visible Chromium desktop window while evaluating.")
     parser.add_argument("--distill-smoke", action="store_true", help="Verify Trajectory -> Filter -> motion_strip SFT JSONL export.")
     parser.add_argument("--out-json", default="studio_workspace/arch2_train_games_baseline.json")
@@ -255,15 +305,16 @@ def main(argv: list[str] | None = None) -> int:
     else:
         passing = [
             e.game_id for e in cat.list_entries()
-            if not e.read_only and e.status in ("qa_pass", "train")
+            if not e.read_only and e.status in ("qa_pass", "train") and "broken_repair_test" not in e.game_id
         ]
-        game_ids = passing[:4]
+        game_ids = passing[:8]
 
     frames_dir = Path("studio_workspace/distill_smoke/frames") if args.distill_smoke else None
     results: list[dict[str, Any]] = []
     records: list[TrajectoryRecord] = []
 
-    for gid in game_ids:
+    for idx, gid in enumerate(game_ids, start=1):
+        print(f"[{idx}/{len(game_ids)}] Running `{gid}` ({args.ticks} ticks, {args.clock_mode}, {args.image_mode})...", flush=True)
         res, rec = eval_staged_game(
             cat,
             gid,
@@ -274,6 +325,9 @@ def main(argv: list[str] | None = None) -> int:
             ticks=args.ticks,
             latency_ticks=args.latency_ticks,
             image_mode=args.image_mode,
+            max_image_dim=args.max_image_dim,
+            clock_mode=args.clock_mode,
+            enable_thinking=args.thinking,
             s1_timeout_s=args.s1_timeout,
             headless=not args.headed,
             capture_frames_dir=frames_dir,
@@ -281,6 +335,13 @@ def main(argv: list[str] | None = None) -> int:
         results.append(res)
         if rec is not None:
             records.append(rec)
+        print(
+            f"   -> {gid:<24} | max_score={res['max_score']:6.1f} | gains={res['score_gain_ticks']:2d} | "
+            f"deaths={res['game_overs']} | vlm_ok={res['vlm_requests_ok']:2d} | "
+            f"vlm_ms={res['vlm_mean_ms']:6.1f} | ΔVis={res['visual_delta_pct']:5.1f}% | "
+            f"phases={','.join(res['phases_seen']) or res['final_phase']} | top={res['top_actions']}",
+            flush=True,
+        )
 
     hdr = (
         f"{'Game':<24} | {'Viewport':<9} | {'VLM OK':>6} | {'VLM ms':>8} | "
