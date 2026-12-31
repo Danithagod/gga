@@ -80,37 +80,60 @@ def probe_local_vlm(
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
         with httpx.Client(timeout=timeout_s, headers=headers) as client:
-            health_ok = False
-            try:
-                hr = client.get(f"{root}/health")
-                if hr.status_code == 200:
-                    try:
-                        health_ok = hr.json().get("status") in ("ok", "healthy", True)
-                    except Exception:
-                        health_ok = True  # vLLM /health returns empty 200 OK body
-            except Exception:
-                pass
             models: list[str] = []
+            auth_required = False
+            models_ok = False
+            error_msg: str | None = None
             try:
                 mr = client.get(f"{root}/v1/models")
                 if mr.status_code == 200:
                     data = mr.json().get("data") or []
                     models = [str(m.get("id")) for m in data if isinstance(m, dict) and m.get("id")]
-                    health_ok = True
-            except Exception:
-                pass
+                    models_ok = True
+                elif mr.status_code in (401, 403):
+                    auth_required = True
+                    error_msg = f"HTTP {mr.status_code} Unauthorized — paste your Bearer API key."
+            except Exception as exc:
+                error_msg = f"{type(exc).__name__}: {exc}"
+
+            if auth_required:
+                return {
+                    "reachable": False,
+                    "auth_required": True,
+                    "error": error_msg,
+                    "base_url": f"{root}/v1",
+                    "models": [],
+                    "default_model": None,
+                }
+
+            health_ok = models_ok
+            if not health_ok:
+                try:
+                    hr = client.get(f"{root}/health")
+                    if hr.status_code == 200:
+                        try:
+                            health_ok = hr.json().get("status") in ("ok", "healthy", True)
+                        except Exception:
+                            health_ok = True
+                except Exception:
+                    pass
+
             return {
                 "reachable": health_ok,
+                "auth_required": False,
+                "error": None if health_ok else error_msg,
                 "base_url": f"{root}/v1",
                 "models": models,
-                "default_model": models[0] if models else DEFAULT_LOCAL_VLM_MODEL,
+                "default_model": models[0] if models else None,
             }
-    except Exception:
+    except Exception as exc:
         return {
             "reachable": False,
+            "auth_required": False,
+            "error": f"{type(exc).__name__}: {exc}",
             "base_url": f"{root}/v1",
             "models": [],
-            "default_model": DEFAULT_LOCAL_VLM_MODEL,
+            "default_model": None,
         }
 
 
@@ -178,7 +201,10 @@ class LivePlaySession:
     last_decision_ms: float = 0.0
     vlm_mean_ms: float = 0.0
     vlm_requests_ok: int = 0
+    vlm_requests_failed: int = 0
     vlm_fallbacks: int = 0
+    vlm_last_error: str | None = None
+    thinking: bool = False
     refusals: int = 0
     error: str | None = None
     latest_frame_b64: str | None = None
@@ -290,7 +316,16 @@ class LivePlayManager:
         effective_use_vlm = bool(use_vlm and s1_url)
         if effective_use_vlm and self._agent_factory is None:
             info = probe_local_vlm(s1_url or DEFAULT_LOCAL_VLM_URL, api_key=s1_api_key)
+            if info.get("auth_required"):
+                raise ValueError(
+                    "Remote VLM rejected authentication (401 Unauthorized). "
+                    "Paste your Colab Bearer API key in Watch AI and click Test URL first."
+                )
             if not info["reachable"]:
+                if str(s1_url or "").startswith("https://"):
+                    raise ValueError(
+                        info.get("error") or f"Remote VLM unreachable at {s1_url}. Check your Colab tunnel URL."
+                    )
                 effective_use_vlm = False
 
         run_id = f"play_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -471,6 +506,11 @@ class LivePlayManager:
                 if handle.stop_event.is_set():
                     break
 
+                with handle.lock:
+                    st.thinking = True
+                    st.frame_seq += 1
+                handle.notify()
+
                 t_dec = time.perf_counter()
                 action = safe.step(obs, tools)
                 dec_ms = round((time.perf_counter() - t_dec) * 1000.0, 1)
@@ -551,7 +591,10 @@ class LivePlayManager:
                     st.last_decision_ms = dec_ms
                     st.vlm_mean_ms = float(s1_stats.get("mean_latency_ms") or 0.0)
                     st.vlm_requests_ok = int(s1_stats.get("requests_ok") or 0)
+                    st.vlm_requests_failed = int(s1_stats.get("requests_failed") or 0)
                     st.vlm_fallbacks = int(s1_stats.get("fallback_count") or 0)
+                    st.vlm_last_error = s1_stats.get("last_error")
+                    st.thinking = False
                     st.refusals = int(getattr(getattr(harness, "executor", None), "total_refusals", 0))
                     st.latest_frame_b64 = frame_url
                     st.action_log.append(log_item)
@@ -564,11 +607,13 @@ class LivePlayManager:
                     break
 
             with handle.lock:
+                st.thinking = False
                 st.status = "stopped" if handle.stop_event.is_set() else "completed"
                 st.finished_at = time.time()
                 st.frame_seq += 1
         except Exception as exc:
             with handle.lock:
+                st.thinking = False
                 st.status = "failed"
                 st.error = f"{type(exc).__name__}: {exc}"
                 st.finished_at = time.time()

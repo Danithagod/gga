@@ -2932,31 +2932,50 @@ function onWatchAiClick() {
   else openWatchModal();
 }
 
+function syncWatchRemoteDrawer() {
+  const url = $('watchVlmUrl').value.trim();
+  if (url.startsWith('https://')) $('watchRemoteDetails').open = true;
+}
+$('watchVlmUrl').addEventListener('input', syncWatchRemoteDrawer);
+$('watchVlmUrl').addEventListener('change', syncWatchRemoteDrawer);
+
 async function openWatchModal() {
   const e = loaded()?.entry;
   if (!e) return;
   openModal('watchModal');
+  syncWatchRemoteDrawer();
   await probeWatchEndpoint();
 }
 
 async function probeWatchEndpoint() {
   const box = $('watchVlmStatus');
   const txt = $('watchVlmStatusText');
+  const errEl = $('watchModal').querySelector('.form-error');
+  if (errEl) errEl.textContent = '';
   box.className = 'watch-status';
   txt.textContent = 'Checking VLM server…';
   const url = $('watchVlmUrl').value.trim() || 'http://127.0.0.1:8080/v1';
+  if (url.startsWith('https://')) $('watchRemoteDetails').open = true;
   const key = $('watchApiKey').value.trim();
   const qs = `s1_url=${encodeURIComponent(url)}${key ? `&api_key=${encodeURIComponent(key)}` : ''}`;
   try {
     const info = await api(`/api/play/status?${qs}`);
     if (info.vlm?.reachable) {
       box.className = 'watch-status ready';
-      const mdl = info.vlm.default_model || 'Qwen/Qwen3.5-4B';
-      if (mdl) $('watchVlmModel').value = mdl;
+      const models = info.vlm.models || [];
+      const mdl = models.length ? models[0] : ($('watchVlmModel').value.trim() || 'Qwen/Qwen3.5-4B');
+      if (models.length) $('watchVlmModel').value = models[0];
       txt.textContent = `${mdl} live at ${info.vlm.base_url}`;
+    } else if (info.vlm?.auth_required) {
+      box.className = 'watch-status warn';
+      $('watchRemoteDetails').open = true;
+      txt.textContent = info.vlm.error || '401 Unauthorized — paste your Bearer API key below, then click Test URL.';
+      $('watchApiKey').focus();
     } else {
       box.className = 'watch-status warn';
-      txt.textContent = `No VLM reachable at ${url} — will fall back to local mock policy.`;
+      txt.textContent = info.vlm?.error
+        ? `Unreachable (${info.vlm.error})`
+        : `No VLM reachable at ${url} — local runs will fall back to mock policy.`;
     }
     if (!info.playwright_available) {
       box.className = 'watch-status warn';
@@ -3017,6 +3036,9 @@ async function startWatchAi() {
     renderWatchBar(snap);
     attachWatchStream(snap.run_id);
   } catch (err) {
+    const errEl = $('watchModal').querySelector('.form-error');
+    if (errEl) errEl.textContent = err.message;
+    if (String(err.message || '').includes('401')) $('watchRemoteDetails').open = true;
     toast(err.message, true);
   } finally {
     btn.disabled = false;
@@ -3072,8 +3094,10 @@ function applyWatchFrame(snap) {
   renderWatchBar(snap);
   renderAiPlayHud();
   const thought = (snap.last_thought || '').trim();
-  $('aiThoughtBar').hidden = !thought;
-  if (thought) $('aiThoughtText').textContent = thought;
+  const errNote = snap.vlm_last_error ? `⚠ VLM error: ${snap.vlm_last_error}` : '';
+  const banner = thought || errNote;
+  $('aiThoughtBar').hidden = !banner;
+  if (banner) $('aiThoughtText').textContent = banner;
 
   // Pipe live AI telemetry into the Checks tab's Live state & sparkline
   if (snap.tick > 0 || snap.player_xy || snap.goal_xy) {
@@ -3097,7 +3121,9 @@ function applyWatchFrame(snap) {
 function renderWatchBar(snap) {
   if (!snap) return;
   const fullModel = snap.model || 'Arch 2';
-  const shortModel = fullModel.includes('/') ? fullModel.split('/').pop() : fullModel;
+  const shortModel = fullModel === 'arch2-local-mock'
+    ? 'MOCK (no VLM)'
+    : (fullModel.includes('/') ? fullModel.split('/').pop() : fullModel);
   $('aiPlayModel').textContent = shortModel;
   $('aiPlayModel').title = fullModel;
   const dot = $('aiPlayDot');
@@ -3110,13 +3136,18 @@ function renderWatchBar(snap) {
   else {
     const prefix = snap.status === 'completed' ? 'Done ' : snap.status === 'stopped' ? 'Stopped ' : '';
     parts.push(`${prefix}${snap.tick}/${snap.max_ticks}`);
+    if (snap.thinking && running) parts.push('thinking…');
     if (snap.last_decision_ms) parts.push(`${Math.round(snap.last_decision_ms)} ms`);
     if (snap.tick > 0) parts.push(formatWatchAction(snap.last_action));
     parts.push(`score ${Number(snap.score || 0).toLocaleString('en-US', { maximumFractionDigits: 1 })}`);
+    if (snap.use_vlm) {
+      parts.push(`VLM ${snap.vlm_requests_ok || 0} ok`);
+      if (snap.vlm_fallbacks > 0) parts.push(`⚠ ${snap.vlm_fallbacks} fallback`);
+    }
     if (snap.headed) parts.push('window');
   }
   $('aiPlayStats').textContent = parts.join(' · ');
-  $('aiPlayStats').title = parts.join(' · ');
+  $('aiPlayStats').title = snap.vlm_last_error ? `${parts.join(' · ')} — ${snap.vlm_last_error}` : parts.join(' · ');
   $('aiPlayStopBtn').hidden = !running;
   $('aiPlayAgainBtn').hidden = running;
   $('aiPlayCloseBtn').hidden = running;
