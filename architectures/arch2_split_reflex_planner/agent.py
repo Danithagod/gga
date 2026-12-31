@@ -155,11 +155,13 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             system1_timeout_s=system1_timeout_s,
             system2_timeout_s=system2_timeout_s,
         )
+        s1_key = system1_api_key or os.environ.get("GGA_S1_API_KEY")
+        s2_key = system2_api_key or os.environ.get("GGA_S2_API_KEY") or s1_key
         s1 = OpenAIVLMSystem1Backend(
             VLMHTTPConfig(
                 base_url=system1_url,
                 model=system1_model,
-                api_key=system1_api_key,
+                api_key=s1_key,
                 timeout_s=system1_timeout_s,
                 max_tokens=768 if enable_thinking else 384,
                 temperature=0.1 if enable_thinking else 0.0,
@@ -176,7 +178,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 VLMHTTPConfig(
                     base_url=system2_url,
                     model=system2_model,
-                    api_key=system2_api_key,
+                    api_key=s2_key,
                     timeout_s=system2_timeout_s,
                     temperature=0.1,
                     max_image_dim=max_image_dim,
@@ -190,7 +192,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 VLMHTTPConfig(
                     base_url=system1_url,
                     model=system1_model,
-                    api_key=system1_api_key,
+                    api_key=s1_key,
                     timeout_s=max(system2_timeout_s, system1_timeout_s),
                     temperature=0.1,
                     max_image_dim=max_image_dim,

@@ -1043,8 +1043,18 @@
       <div class="field"><span class="label">Frame mode</span><wa-select id="watchImageMode" aria-label="Frame mode"></wa-select></div>
       <div class="field"><span class="label">Game clock</span><wa-select id="watchClockMode" aria-label="Game clock"></wa-select></div>
       <div class="field"><label for="watchVlmModel">Model</label><input id="watchVlmModel" type="text" value="Qwen/Qwen3.5-4B" /></div>
-      <div class="field" style="grid-column: 1 / -1;"><label for="watchVlmUrl">Local VLM URL</label><input id="watchVlmUrl" type="text" value="http://127.0.0.1:8080/v1" /></div>
+      <div class="field" style="grid-column: 1 / -1;"><label for="watchVlmUrl">VLM URL (local :8080 or remote Colab https://.../v1)</label><div style="display:flex;gap:6px;"><input id="watchVlmUrl" type="text" value="http://127.0.0.1:8080/v1" style="flex:1;" /><button class="small" type="button" onclick="probeWatchEndpoint()">Test URL</button></div></div>
     </div>
+    <details class="raw" id="watchRemoteDetails">
+      <summary><svg class="i chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>Remote API key &amp; System 2 Coach (optional)</summary>
+      <div class="stack" style="margin-top:10px;">
+        <div class="field"><label for="watchApiKey">Bearer API key (optional, for Colab / remote vLLM)</label><input id="watchApiKey" type="password" autocomplete="off" placeholder="Leave empty for local llama-server" /></div>
+        <div class="two">
+          <div class="field"><label for="watchS2Url">System 2 Coach URL (optional)</label><input id="watchS2Url" type="text" placeholder="https://.../v1 (e.g. Holo-3.1-35B)" /></div>
+          <div class="field"><label for="watchS2Model">System 2 Model</label><input id="watchS2Model" type="text" value="Hcompany/Holo-3.1-35B-A3B" /></div>
+        </div>
+      </div>
+    </details>
     <div class="watch-switches">
       <wa-switch id="watchUseVlm" checked>Use live local VLM (turn off for instant mock test)</wa-switch>
       <wa-switch id="watchThinking">Enable native Qwen3.5 &lt;think&gt; reasoning (set Thinking budget &gt; 0 in Model settings)</wa-switch>
@@ -2926,13 +2936,19 @@ async function openWatchModal() {
   const e = loaded()?.entry;
   if (!e) return;
   openModal('watchModal');
+  await probeWatchEndpoint();
+}
+
+async function probeWatchEndpoint() {
   const box = $('watchVlmStatus');
   const txt = $('watchVlmStatusText');
   box.className = 'watch-status';
-  txt.textContent = 'Checking local VLM server…';
+  txt.textContent = 'Checking VLM server…';
   const url = $('watchVlmUrl').value.trim() || 'http://127.0.0.1:8080/v1';
+  const key = $('watchApiKey').value.trim();
+  const qs = `s1_url=${encodeURIComponent(url)}${key ? `&api_key=${encodeURIComponent(key)}` : ''}`;
   try {
-    const info = await api(`/api/play/status?s1_url=${encodeURIComponent(url)}`);
+    const info = await api(`/api/play/status?${qs}`);
     if (info.vlm?.reachable) {
       box.className = 'watch-status ready';
       const mdl = info.vlm.default_model || 'Qwen/Qwen3.5-4B';
@@ -2940,7 +2956,7 @@ async function openWatchModal() {
       txt.textContent = `${mdl} live at ${info.vlm.base_url}`;
     } else {
       box.className = 'watch-status warn';
-      txt.textContent = `No local VLM at ${url} — will fall back to local mock policy.`;
+      txt.textContent = `No VLM reachable at ${url} — will fall back to local mock policy.`;
     }
     if (!info.playwright_available) {
       box.className = 'watch-status warn';
@@ -2967,6 +2983,9 @@ async function startWatchAi() {
     const clockMode = $('watchClockMode').value || 'pause_the_clock';
     const s1Url = $('watchVlmUrl').value.trim() || 'http://127.0.0.1:8080/v1';
     const s1Model = $('watchVlmModel').value.trim() || 'Qwen/Qwen3.5-4B';
+    const s1ApiKey = $('watchApiKey').value.trim() || null;
+    const s2Url = $('watchS2Url').value.trim() || null;
+    const s2Model = $('watchS2Model').value.trim() || 'Hcompany/Holo-3.1-35B-A3B';
     const imageMode = $('watchImageMode').value || 'multi_image';
 
     const snap = await post('/api/play/runs', {
@@ -2974,6 +2993,10 @@ async function startWatchAi() {
       ticks,
       s1_url: useVlm ? s1Url : null,
       s1_model: s1Model,
+      s1_api_key: s1ApiKey,
+      s2_url: useVlm ? s2Url : null,
+      s2_model: s2Model,
+      s2_api_key: s1ApiKey,
       image_mode: imageMode,
       clock_mode: clockMode,
       enable_thinking: enableThinking,
@@ -3203,9 +3226,12 @@ function renderVlmTopbar(st) {
   $('vlmTopLabel').textContent = st.state === 'running' ? model : st.state === 'starting' ? 'Starting…' : st.state === 'error' ? 'Model error' : 'Model off';
   const gpu = st.resources?.gpus?.[0];
   $('vlmTopMeta').textContent = gpu ? `${Math.round(gpu.vram_percent)}% VRAM` : (st.resources?.ram ? `${Math.round(st.resources.ram.percent)}% RAM` : '');
-  // Keep Watch AI modal defaults aligned with saved VLM settings
-  if (st.base_url && !$('watchModal').open) $('watchVlmUrl').value = st.base_url;
-  if (st.default_model && !$('watchModal').open) $('watchVlmModel').value = st.default_model;
+  // Keep Watch AI modal defaults aligned with local VLM settings unless user entered a remote URL
+  const curWatchUrl = $('watchVlmUrl').value.trim();
+  if (st.base_url && !$('watchModal').open && !curWatchUrl.startsWith('https://')) {
+    $('watchVlmUrl').value = st.base_url;
+    if (st.default_model) $('watchVlmModel').value = st.default_model;
+  }
 }
 
 async function openVlmModal() {

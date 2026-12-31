@@ -239,8 +239,10 @@ class StartLivePlayRequest(BaseModel):
     ticks: int = Field(default=40, ge=1, le=200)
     s1_url: str | None = DEFAULT_LOCAL_VLM_URL
     s1_model: str = DEFAULT_LOCAL_VLM_MODEL
+    s1_api_key: str | None = None
     s2_url: str | None = None
-    s2_model: str = "Qwen/Qwen4-35B-A3B"
+    s2_model: str = "Hcompany/Holo-3.1-35B-A3B"
+    s2_api_key: str | None = None
     image_mode: str = "multi_image"
     max_image_dim: int = Field(default=640, ge=384, le=1600)
     clock_mode: str = "pause_the_clock"
@@ -854,10 +856,10 @@ def create_app(
     # ── Live Arch 2 AI-Play Streaming Endpoints ───────────────────────────
 
     @app.get("/api/play/status")
-    def get_play_status(s1_url: str | None = None) -> dict[str, Any]:
+    def get_play_status(s1_url: str | None = None, api_key: str | None = None) -> dict[str, Any]:
         target_url = s1_url or vlm_rt.status(include_logs=False, include_resources=False, include_assets=False)["base_url"]
         return {
-            "vlm": probe_local_vlm(target_url),
+            "vlm": probe_local_vlm(target_url, api_key=api_key),
             "active": live_play.active_snapshot(include_frame=False),
             "playwright_available": playwright_available(),
         }
@@ -870,8 +872,10 @@ def create_app(
                 ticks=req.ticks,
                 s1_url=req.s1_url,
                 s1_model=req.s1_model,
+                s1_api_key=req.s1_api_key,
                 s2_url=req.s2_url,
                 s2_model=req.s2_model,
+                s2_api_key=req.s2_api_key,
                 image_mode=req.image_mode,
                 max_image_dim=req.max_image_dim,
                 clock_mode=req.clock_mode,

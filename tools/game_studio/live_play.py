@@ -68,16 +68,26 @@ _OVERLAY_HIDE_JS = r"""() => {
 }"""
 
 
-def probe_local_vlm(base_url: str = DEFAULT_LOCAL_VLM_URL, *, timeout_s: float = 0.75) -> dict[str, Any]:
-    """Quick non-blocking health check for a local OpenAI-compatible VLM server."""
+def probe_local_vlm(
+    base_url: str = DEFAULT_LOCAL_VLM_URL,
+    *,
+    api_key: str | None = None,
+    timeout_s: float = 3.0,
+) -> dict[str, Any]:
+    """Quick non-blocking health check for a local or remote OpenAI-compatible VLM server."""
     base = base_url.rstrip("/")
     root = base[:-3] if base.endswith("/v1") else base
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        with httpx.Client(timeout=timeout_s) as client:
+        with httpx.Client(timeout=timeout_s, headers=headers) as client:
             health_ok = False
             try:
                 hr = client.get(f"{root}/health")
-                health_ok = hr.status_code == 200 and (hr.json().get("status") in ("ok", "healthy", True))
+                if hr.status_code == 200:
+                    try:
+                        health_ok = hr.json().get("status") in ("ok", "healthy", True)
+                    except Exception:
+                        health_ok = True  # vLLM /health returns empty 200 OK body
             except Exception:
                 pass
             models: list[str] = []
@@ -250,8 +260,10 @@ class LivePlayManager:
         ticks: int = 40,
         s1_url: str | None = DEFAULT_LOCAL_VLM_URL,
         s1_model: str = DEFAULT_LOCAL_VLM_MODEL,
+        s1_api_key: str | None = None,
         s2_url: str | None = None,
-        s2_model: str = "Qwen/Qwen4-35B-A3B",
+        s2_model: str = "Hcompany/Holo-3.1-35B-A3B",
+        s2_api_key: str | None = None,
         image_mode: str = "multi_image",
         max_image_dim: int = 640,
         clock_mode: str = "pause_the_clock",
@@ -277,7 +289,7 @@ class LivePlayManager:
 
         effective_use_vlm = bool(use_vlm and s1_url)
         if effective_use_vlm and self._agent_factory is None:
-            info = probe_local_vlm(s1_url or DEFAULT_LOCAL_VLM_URL)
+            info = probe_local_vlm(s1_url or DEFAULT_LOCAL_VLM_URL, api_key=s1_api_key)
             if not info["reachable"]:
                 effective_use_vlm = False
 
@@ -313,8 +325,10 @@ class LivePlayManager:
                 "handle": handle,
                 "s1_url": s1_url if effective_use_vlm else None,
                 "s1_model": s1_model,
+                "s1_api_key": s1_api_key,
                 "s2_url": s2_url,
                 "s2_model": s2_model,
+                "s2_api_key": s2_api_key,
                 "image_mode": image_mode,
                 "max_image_dim": max(384, min(1600, int(max_image_dim))),
                 "clock_mode": clock_mode,
@@ -363,8 +377,10 @@ class LivePlayManager:
         handle: _LiveHandle,
         s1_url: str | None,
         s1_model: str,
+        s1_api_key: str | None,
         s2_url: str | None,
         s2_model: str,
+        s2_api_key: str | None,
         image_mode: str,
         max_image_dim: int,
         clock_mode: str,
@@ -426,8 +442,10 @@ class LivePlayManager:
                 agent = SplitReflexPlannerAgent.from_vlm_endpoints(
                     system1_url=s1_url,
                     system1_model=s1_model,
+                    system1_api_key=s1_api_key,
                     system2_url=s2_url,
                     system2_model=s2_model,
+                    system2_api_key=s2_api_key or s1_api_key,
                     image_mode=image_mode,
                     max_image_dim=max_image_dim,
                     enable_async_thread=False,
