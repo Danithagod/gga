@@ -54,6 +54,7 @@ class Arch2Config:
     strict_json_mode: bool = False  # False avoids vLLM #78399 llguidance+MTP bitmask bugs
     enable_thinking: bool = False
     self_coach_system2: bool = True
+    enable_tier0_plant: bool = True  # Tier-0 <5 ms CPU perception + AST-sandboxed 20 Hz controller / ViCoR / APC
 
     def __post_init__(self) -> None:
         if self.inference_delay_ticks not in (1, 2):

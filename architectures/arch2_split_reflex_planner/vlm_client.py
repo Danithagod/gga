@@ -91,16 +91,25 @@ SYSTEM1_DSL_SYSTEM_PROMPT = (
 )
 
 SYSTEM2_VLM_SYSTEM_PROMPT = (
-    "You are System 2 (concise strategic game coach) for a Generalist Gaming Agent. "
+    "You are System 2 (concise strategic game coach & Tier-0 controller author) for a Generalist Gaming Agent. "
     "Inspect the labeled multi-frame contact sheet ([1]..[4] NOW), Game Description, and Controls, then output ONLY "
-    "a compact JSON object updating Shared Blackboard B_t (keep every field short, <15 words each):\n"
+    "a compact JSON object updating Shared Blackboard B_t (keep every text field short, <15 words each):\n"
     "{\n"
     '  "goal": "<immediate active objective for what is CURRENTLY on screen>",\n'
     '  "subgoal_hierarchy": ["immediate_step", "next_step", "scoring_loop"],\n'
     '  "target_spec": "<exact visual enemy, collectible, tile, or Start button>",\n'
     '  "key_map": {"move_left": "<key>", "move_right": "<key>", "move_up": "<key>", "move_down": "<key>", "action": "<key_or_left_click>"},\n'
-    '  "reflect_notes": "<short tactical tip using exact controls from brief>"\n'
+    '  "reflect_notes": "<short tactical tip using exact controls from brief>",\n'
+    '  "mode": "actor"\n'
     "}\n"
+    "OPTIONAL TIER-0 4-MODE EXECUTION LADDER (only set when clearly helpful; default mode='actor'):\n"
+    "- mode='actor': default visual reflex actor (use on menus, complex grids, or uncertain scenes).\n"
+    "- mode='controller': fast 20 Hz closed-loop Python controller for arcade/dodge/shoot/paddle/runner games. "
+    "Include `controller_code` defining `extract_state(s)` and `decide(state, s)` (optional `should_wake(state, s)`). "
+    "Safe read-only `s` API (`[0..1000]` coords): `s.me()`, `s.blobs()`, `s.find(color)`, `s.moving()`, `s.buttons()`, `s.hud_changed()`, `s.tick`, `math.*`, `PARAMS`. "
+    "Return `[{'keys':[...],'buttons':[...],'x':500,'y':500,'duration_ms':200}]`. NO imports, NO `_`-prefixed attrs.\n"
+    "- mode='vicor': Python `should_trigger(s)->bool` detector + 1-line `visual_guide` that wakes fast S1 VLM on events.\n"
+    "- mode='turns': turn-based deliberation for puzzles/cards/roguelikes.\n"
     "CRITICAL RULES:\n"
     "- SCORE 0 DOES NOT MEAN MENU! Only say the game is on a title/menu screen if a literal centered Title/Start/Play/Deploy overlay blocks the playfield.\n"
     "- EPISODE CONTINUITY: Episode never ends early; keep scoring or restart immediately on GAME OVER until remaining_s == 0.\n"
@@ -650,6 +659,7 @@ class OpenAIVLMSystem1Backend:
         loop_detected: bool = False,
         is_frozen: bool = False,
         failure_rules: list[str] | None = None,
+        vicor_guide: str = "",
     ) -> ReflexPrediction:
         vw, vh = viewport
         info = obs_info or {}
@@ -741,6 +751,8 @@ class OpenAIVLMSystem1Backend:
                 "Your previous action had ZERO effect. STOP pressing Space/Enter/R to 'start' — the game is likely ALREADY ACTIVE. "
                 "Switch NOW to a DIFFERENT gameplay input from Game Controls (e.g., ArrowRight/d/w/ArrowUp to move, or left-click an active board tile/unit)."
             )
+        if vicor_guide:
+            lines.append(f"ViCoR Event Triggered — Visual Cue: {vicor_guide[:240]}")
         use_dsl = str(self.config.output_format or "json").lower() == "dsl"
         if use_dsl:
             lines.append("Respond with ONE terse DSL action line (click/rclick/drag/seq) + optional `# <=8 word note`.")
@@ -894,6 +906,9 @@ class OpenAIVLMSystem2Backend:
             )
         if failure_rules:
             parts.append("Failure Scratchpad: " + " | ".join(str(r) for r in failure_rules[:6]))
+        apc_kpi = str(info.get("_apc_kpi_line") or "").strip()
+        if apc_kpi:
+            parts.append(apc_kpi)
         if stagnant >= 2:
             parts.append(
                 f"STAGNATION WARNING: Screen pixels have been UNCHANGED for {stagnant} turns! "
@@ -950,6 +965,23 @@ class OpenAIVLMSystem2Backend:
                 }
                 if cleaned_km:
                     patch["key_map"] = cleaned_km
+            raw_mode = data.get("mode")
+            if isinstance(raw_mode, str) and raw_mode.strip().lower() in ("actor", "controller", "vicor", "turns"):
+                patch["control_mode"] = raw_mode.strip().lower()
+            raw_code = data.get("controller_code")
+            if isinstance(raw_code, str) and raw_code.strip():
+                patch["controller_code"] = raw_code.strip()
+            raw_params = data.get("controller_params")
+            if isinstance(raw_params, dict):
+                cleaned_p: dict[str, float] = {}
+                for pk, pv in raw_params.items():
+                    if isinstance(pk, str) and isinstance(pv, (int, float)) and math.isfinite(float(pv)):
+                        cleaned_p[pk.strip()[:48]] = float(pv)
+                if cleaned_p:
+                    patch["controller_params"] = cleaned_p
+            raw_vg = data.get("visual_guide")
+            if isinstance(raw_vg, str) and raw_vg.strip():
+                patch["visual_guide"] = raw_vg.strip()[:240]
             return patch
         except Exception:
             self.fallback_count += 1

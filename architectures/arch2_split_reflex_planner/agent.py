@@ -21,6 +21,12 @@ from architectures.arch2_split_reflex_planner.system2_planner import (
     LocalMockSystem2Backend,
     System2BackendProtocol,
 )
+from architectures.arch2_split_reflex_planner.tier0_controller import (
+    APCSupervisor,
+    ControlMode,
+    SandboxSecurityError,
+)
+from architectures.arch2_split_reflex_planner.tier0_perception import CtlTracker
 from architectures.arch2_split_reflex_planner.vlm_client import (
     OpenAIVLMSystem1Backend,
     OpenAIVLMSystem2Backend,
@@ -28,7 +34,7 @@ from architectures.arch2_split_reflex_planner.vlm_client import (
 )
 from gga_core.base import BaseGGAAgent
 from gga_core.official import Action, Observation, ToolSpec
-from gga_core.protocol_helpers import decode_image_bytes_to_rgb
+from gga_core.protocol_helpers import decode_image_bytes_to_rgb, viewport_of
 
 
 class SplitReflexPlannerAgent(BaseGGAAgent):
@@ -124,6 +130,12 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
 
         self.blackboard = SharedBlackboard()
         self.scratchpad = FailureScratchpad(max_rules=8, ttl_s=150.0)
+        self.tracker = CtlTracker()
+        self.apc = APCSupervisor()
+        self._last_applied_bb_version: int = 0
+        self._last_committed_keys: list[str] = []
+        self._tier0_handled_turns: int = 0
+        self._vicor_s1_triggers: int = 0
         self._pending_restart_key: str | None = None
         self._pending_restart_turns_left: int = 0
         self.rtc = RTCScheduler(
@@ -164,6 +176,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         enable_async_thread: bool = True,
         enable_thinking: bool = False,
         self_coach_system2: bool = True,
+        enable_tier0_plant: bool = True,
         system1_api_key: str | None = None,
         system2_api_key: str | None = None,
         system1_timeout_s: float = 15.0,
@@ -185,6 +198,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             strict_json_mode=strict_json_mode,
             enable_thinking=s1_think,
             self_coach_system2=self_coach_system2,
+            enable_tier0_plant=enable_tier0_plant,
             system1_timeout_s=system1_timeout_s,
             system2_timeout_s=system2_timeout_s,
         )
@@ -257,6 +271,10 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         del tools
         self.blackboard.reset()
         self.scratchpad.reset()
+        self.tracker.reset()
+        self.apc.reset()
+        self._last_applied_bb_version = 0
+        self._last_committed_keys = []
         self.rtc.reset()
         self.system1.reset()
         self.system2.reset_game()
@@ -269,6 +287,10 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
 
     def on_game_restarted(self, obs: Observation, tools: list[ToolSpec]) -> None:
         del tools
+        self.tracker.reset()
+        self.apc.reset()
+        self._last_applied_bb_version = self.blackboard.read().version
+        self._last_committed_keys = []
         self.rtc.reset()
         self.system2.bump_scene_epoch()
         self._force_splice_next = True
@@ -304,7 +326,55 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         except Exception:
             pass
 
+    def _apply_coach_tier0_update(self, snap: Any) -> None:
+        """Install any new Coach-emitted Tier-0 mode/controller safely on the control thread."""
+        if not self.config.enable_tier0_plant:
+            return
+        if snap.version <= self._last_applied_bb_version:
+            return
+        self._last_applied_bb_version = snap.version
+        req_mode = str(getattr(snap, "control_mode", "actor") or "actor").lower()
+        req_code = str(getattr(snap, "controller_code", "") or "")
+        req_params = snap.controller_params_dict() if hasattr(snap, "controller_params_dict") else {}
+        req_vg = str(getattr(snap, "visual_guide", "") or "")
+        cur_code = self.apc.active_kpi.source_code if self.apc.active_kpi is not None else ""
+        changed = (req_mode != self.apc.mode.value) or (
+            req_mode in ("controller", "vicor") and bool(req_code) and req_code != cur_code
+        )
+        if not changed:
+            return
+        try:
+            self.apc.install_mode(
+                req_mode,
+                source_code=req_code or None,
+                params=req_params,
+                visual_guide=req_vg,
+            )
+        except (SandboxSecurityError, ValueError) as exc:
+            self.scratchpad.record_failure(
+                "tier0_sandbox",
+                f"Rejected unsafe/invalid Tier-0 {req_mode} code: {str(exc)[:90]}",
+            )
+
+    def _record_committed_keys(self, steps: tuple[dict[str, Any], ...] | list[dict[str, Any]]) -> None:
+        if steps and isinstance(steps[0], dict):
+            self._last_committed_keys = [str(k) for k in (steps[0].get("keys") or [])]
+        else:
+            self._last_committed_keys = []
+
     def decide(self, obs: Observation, tools: list[ToolSpec]) -> Action:
+        vp = viewport_of(obs, tools)
+        curr_rgb = decode_image_bytes_to_rgb(obs.image) if obs.image else None
+        if curr_rgb is not None and self.config.enable_tier0_plant:
+            rem_s = float((obs.info or {}).get("remaining_s", 600.0)) if isinstance(obs.info, dict) else 600.0
+            self.tracker.update(
+                curr_rgb,
+                viewport=vp,
+                elapsed_s=float(obs.elapsed_s),
+                remaining_s=rem_s,
+                last_keys=self._last_committed_keys,
+            )
+
         refused_prev = bool(obs.last_action and obs.last_action.get("ok") is False)
         if refused_prev:
             err_txt = str(obs.last_action.get("error") or "action refused")
@@ -328,6 +398,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             self.scratchpad.record_failure("cyclic_loop", "Cyclic playfield loop detected — change direction/action")
 
         cur_snap = self.blackboard.read()
+        self._apply_coach_tier0_update(cur_snap)
         menu_goal_active = cur_snap.is_menu_goal()
         stagnant = self.system1.stagnant_turns
         min_gap = 1 if menu_goal_active else 2
@@ -349,14 +420,26 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             self._game_turn - self._last_s2_turn >= 2
         )
 
+        # Zero-bloat climbing silence (#766900): do not interrupt a healthy climbing Tier-0 controller
+        climbing_silent = bool(
+            self.config.enable_tier0_plant
+            and self.apc.is_climbing()
+            and not refused_prev
+            and not major_scene_cut
+            and not stuck_needs_coach
+        )
+
         active_rules = self.scratchpad.active_rules()
+        apc_kpi_line = self.apc.kpi_summary_line() if self.config.enable_tier0_plant else ""
         s2_obs = obs
-        if (stagnant >= 2 or active_rules) and isinstance(obs.info, dict):
+        if (stagnant >= 2 or active_rules or apc_kpi_line) and isinstance(obs.info, dict):
             s2_info = dict(obs.info)
             if stagnant >= 2:
                 s2_info["_stagnant_turns"] = stagnant
             if active_rules:
                 s2_info["_failure_rules"] = active_rules
+            if apc_kpi_line:
+                s2_info["_apc_kpi_line"] = apc_kpi_line
             s2_obs = Observation(
                 image=obs.image,
                 elapsed_s=obs.elapsed_s,
@@ -369,18 +452,20 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 last_action=obs.last_action,
             )
 
-        self.system2.submit_observation(s2_obs, urgent=(refused_prev or scene_shifted or stuck_needs_coach))
-        if not self.config.enable_async_thread and (
-            self._game_turn == 1
-            or scene_shifted
-            or refused_prev
-            or stuck_needs_coach
-            or (self._game_turn - self._last_s2_turn) >= 8
-        ):
-            if self.system2.step_once_sync():
-                self._last_s2_turn = self._game_turn
-                if self._last_s2_thumb is None:
-                    self._update_s2_thumb(obs)
+        if not climbing_silent:
+            self.system2.submit_observation(s2_obs, urgent=(refused_prev or scene_shifted or stuck_needs_coach))
+            if not self.config.enable_async_thread and (
+                self._game_turn == 1
+                or scene_shifted
+                or refused_prev
+                or stuck_needs_coach
+                or (self._game_turn - self._last_s2_turn) >= 8
+            ):
+                if self.system2.step_once_sync():
+                    self._last_s2_turn = self._game_turn
+                    if self._last_s2_thumb is None:
+                        self._update_s2_thumb(obs)
+                    self._apply_coach_tier0_update(self.blackboard.read())
 
         force = self._force_splice_next or refused_prev
         self._force_splice_next = False
@@ -394,6 +479,30 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         if not rtc_decision.should_emit_new_chunk:
             return self.rtc.emit_skip(turn=self._game_turn)
 
+        # Tier-0 Control Plant (`MODE: controller` / `MODE: vicor`) runs BEFORE S1 VLM (`0 ms` VLM latency!)
+        vicor_guide = ""
+        if self.config.enable_tier0_plant and self.apc.mode in (ControlMode.CONTROLLER, ControlMode.VICOR):
+            tier0_res = self.apc.step(
+                self.tracker,
+                viewport=vp,
+                horizon_steps=self.config.chunk_horizon_steps,
+            )
+            if tier0_res.get("wake_coach"):
+                self.system2.submit_observation(s2_obs, urgent=True)
+                if not self.config.enable_async_thread and self.system2.step_once_sync():
+                    self._last_s2_turn = self._game_turn
+                    self._apply_coach_tier0_update(self.blackboard.read())
+            if tier0_res.get("handled"):
+                self._tier0_handled_turns += 1
+                if curr_rgb is not None:
+                    self.system1.observe_external_frame(curr_rgb)
+                steps = tuple(tier0_res["steps"])
+                self._record_committed_keys(steps)
+                return self.rtc.commit_chunk(turn=self._game_turn, steps=steps)
+            if tier0_res.get("fire_vicor_s1"):
+                self._vicor_s1_triggers += 1
+                vicor_guide = str(tier0_res.get("visual_guide") or "")
+
         snapshot = self.blackboard.read()
         prediction = self.system1.infer(
             obs=obs,
@@ -401,6 +510,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             inflight_prefix=rtc_decision.inflight_prefix,
             tools=tools,
             failure_rules=active_rules,
+            vicor_guide=vicor_guide,
         )
         # Arm 2-turn restart verification whenever S1 presses Space/Enter while in a menu/frozen state
         if (menu_goal_active or self.system1.is_frozen) and prediction.steps:
@@ -409,6 +519,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 self._pending_restart_key = first_keys[0]
                 self._pending_restart_turns_left = 2
 
+        self._record_committed_keys(prediction.steps)
         return self.rtc.commit_chunk(turn=self._game_turn, steps=prediction.steps)
 
     def close(self) -> None:
@@ -435,6 +546,13 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             "last_thought": getattr(self.system1.last_prediction, "thought", "") or "",
             "rtc_chunks_emitted": self.rtc.chunks_emitted,
             "rtc_skips_emitted": self.rtc.skips_emitted,
+            "tier0_enabled": self.config.enable_tier0_plant,
+            "tier0_mode": self.apc.mode.value,
+            "tier0_handled_turns": self._tier0_handled_turns,
+            "tier0_vicor_triggers": self._vicor_s1_triggers,
+            "tier0_flash_resumes": self.apc.flash_resumes,
+            "tier0_rollbacks": self.apc.rollbacks,
+            "tier0_kpi_summary": self.apc.kpi_summary_line(),
         }
         if hasattr(self.system1.backend, "stats"):
             out["s1_vlm_stats"] = self.system1.backend.stats()

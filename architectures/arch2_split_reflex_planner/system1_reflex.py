@@ -82,9 +82,14 @@ class LocalMockSystem1Backend:
                 y=py,
                 duration_ms=100,
             )
+            release_step = make_sequence_step(
+                x=px,
+                y=py,
+                duration_ms=100,
+            )
             return ReflexPrediction(
                 target_xy=(0.5, 0.5),
-                steps=(click_step,),
+                steps=(click_step, release_step),
                 confidence=0.95,
             )
 
@@ -159,6 +164,10 @@ class System1ReflexActor:
         self._last_click_norm1000 = None
         self._last_changed_frac = 1.0
 
+    def observe_external_frame(self, frame_rgb: np.ndarray) -> None:
+        """Keep previous frame aligned when Tier-0 controller handles a tick without calling S1."""
+        self._prev_frame = frame_rgb
+
     def infer(
         self,
         obs: Observation,
@@ -167,6 +176,7 @@ class System1ReflexActor:
         tools: list[ToolSpec],
         *,
         failure_rules: list[str] | None = None,
+        vicor_guide: str = "",
     ) -> ReflexPrediction:
         curr_rgb = decode_image_bytes_to_rgb(obs.image)
         prev_rgb = self._prev_frame
@@ -221,6 +231,8 @@ class System1ReflexActor:
             kwargs["loop_detected"] = self.loop_detected
             kwargs["is_frozen"] = self.is_frozen
             kwargs["failure_rules"] = list(failure_rules or [])
+            if vicor_guide:
+                kwargs["vicor_guide"] = vicor_guide
         pred = self.backend.predict_chunk(**kwargs)
 
         # Remember normalized click coord so PrecisionCUA draws a red retry crosshair if pixels stagnate

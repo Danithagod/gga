@@ -71,6 +71,7 @@ def eval_staged_game(
     enable_visual_overlays: bool = True,
     s1_output_format: str = "json",
     s2_reasoning_effort: str = "off",
+    enable_tier0_plant: bool = True,
     s1_timeout_s: float = 20.0,
     headless: bool = True,
     capture_frames_dir: Path | None = None,
@@ -115,6 +116,7 @@ def eval_staged_game(
         enable_async_thread=False,
         enable_thinking=enable_thinking,
         self_coach_system2=True,
+        enable_tier0_plant=enable_tier0_plant,
         system1_timeout_s=s1_timeout_s,
         system2_timeout_s=max(s1_timeout_s, 20.0),
     )
@@ -366,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-overlays", action="store_true", help="Disable coordinate ruler & motion-trail visual overlays.")
     parser.add_argument("--dsl", action="store_true", help="Use terse 1-line System 1 DSL output instead of JSON.")
     parser.add_argument("--s2-reasoning", default="off", choices=["off", "low", "medium", "high"], help="System 2 Coach reasoning effort.")
+    parser.add_argument("--no-tier0", action="store_true", help="Disable Tier-0 20 Hz Python controller / ViCoR / APC plant.")
     parser.add_argument("--s1-timeout", type=float, default=20.0)
     parser.add_argument("--headed", action="store_true", help="Show visible Chromium desktop window while evaluating.")
     parser.add_argument("--no-video", action="store_true", help="Skip recording annotated MP4 replay videos into Studio.")
@@ -405,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
             enable_visual_overlays=not args.no_overlays,
             s1_output_format="dsl" if args.dsl else "json",
             s2_reasoning_effort=args.s2_reasoning,
+            enable_tier0_plant=not args.no_tier0,
             s1_timeout_s=args.s1_timeout,
             headless=not args.headed,
             capture_frames_dir=frames_dir,

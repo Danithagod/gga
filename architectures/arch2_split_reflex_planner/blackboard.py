@@ -33,11 +33,18 @@ class BlackboardSnapshot:
         ("action", "Space"),
     )
     reflect_notes: str = ""
+    control_mode: str = "actor"  # "actor" | "controller" | "vicor" | "turns"
+    controller_code: str = ""
+    controller_params: tuple[tuple[str, float], ...] = ()
+    visual_guide: str = ""
     version: int = 0
     updated_at_monotonic: float = 0.0
 
     def key_map_dict(self) -> dict[str, str]:
         return dict(self.key_map)
+
+    def controller_params_dict(self) -> dict[str, float]:
+        return dict(self.controller_params)
 
     def is_menu_goal(self) -> bool:
         """True when the current Blackboard goal/subgoal still talks about starting/exiting a menu."""
@@ -71,6 +78,10 @@ class SharedBlackboard:
         target_spec: str | None = None,
         key_map: dict[str, str] | tuple[tuple[str, str], ...] | None = None,
         reflect_notes: str | None = None,
+        control_mode: str | None = None,
+        controller_code: str | None = None,
+        controller_params: dict[str, float] | tuple[tuple[str, float], ...] | None = None,
+        visual_guide: str | None = None,
     ) -> BlackboardSnapshot:
         with self._lock:
             cur = self._snapshot
@@ -80,6 +91,13 @@ class SharedBlackboard:
                 normalized_keys = tuple(key_map)
             else:
                 normalized_keys = cur.key_map
+
+            if isinstance(controller_params, dict):
+                normalized_params = tuple(sorted((str(k), float(v)) for k, v in controller_params.items()))
+            elif controller_params is not None:
+                normalized_params = tuple((str(k), float(v)) for k, v in controller_params)
+            else:
+                normalized_params = cur.controller_params
 
             updated = BlackboardSnapshot(
                 goal=goal if goal is not None else cur.goal,
@@ -93,6 +111,10 @@ class SharedBlackboard:
                 reflect_notes=(
                     reflect_notes if reflect_notes is not None else cur.reflect_notes
                 ),
+                control_mode=control_mode if control_mode is not None else cur.control_mode,
+                controller_code=controller_code if controller_code is not None else cur.controller_code,
+                controller_params=normalized_params,
+                visual_guide=visual_guide if visual_guide is not None else cur.visual_guide,
                 version=cur.version + 1,
                 updated_at_monotonic=time.monotonic(),
             )
