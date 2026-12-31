@@ -280,20 +280,31 @@ def test_p31_export_unified_schema_dsl_messages_and_colab_compat(tmp_path: Path)
     assert dsl_row["chosen"].startswith("seq 200 d click 600 450")
     assert dsl_row["rejected"].startswith("seq 200 a")
 
-    # 3. Unsloth `messages` JSONL export
+    # 3. Unsloth `messages` JSONL export (1:1 system + user + assistant + coord QA replay)
     msg_p = tmp_path / "unsloth_messages.jsonl"
-    export_unsloth_messages_jsonl([rec], msg_p, arch_target="arch2_s1")
-    msg_row = json.loads(msg_p.read_text(encoding="utf-8").strip())
-    assert len(msg_row["messages"]) == 2
-    assert msg_row["messages"][0]["role"] == "user"
-    assert any(p.get("type") == "image_url" for p in msg_row["messages"][0]["content"])
+    export_unsloth_messages_jsonl(
+        [rec],
+        msg_p,
+        arch_target="arch2_s1",
+        include_system_prompt=True,
+        include_coord_qa_replay=True,
+        coord_qa_stride=1,
+    )
+    msg_lines = [json.loads(ln) for ln in msg_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(msg_lines) >= 2  # 1 trajectory row + 1 coord_qa_replay row
+    msg_row = msg_lines[0]
+    assert [m["role"] for m in msg_row["messages"]] == ["system", "user", "assistant"]
+    assert any(p.get("type") == "image_url" for p in msg_row["messages"][1]["content"])
+    assert any(r.get("source") == "coord_qa_replay" for r in msg_lines)
 
-    # 4. Verify Colab notebook JSON is valid and contains merged_16bit + Qwen4 --moe-backend triton
+    # 4. Verify Colab notebook JSON is valid and contains merged_16bit + Qwen4 --moe-backend triton + safe LR
     nb = json.loads(Path("notebooks/colab_gga_gpu.ipynb").read_text(encoding="utf-8"))
     nb_src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
     assert "save_pretrained_merged" in nb_src
     assert "--moe-backend" in nb_src
     assert "Qwen/Qwen4-35B-A3B-FP8" in nb_src
+    assert "FINETUNE_VISION_LAYERS = False" in nb_src
+    assert "LEARNING_RATE = 3e-5" in nb_src
 
 
 def test_click_auto_release_guard_preserves_drags() -> None:

@@ -102,6 +102,18 @@ def _step_action_signature(step: TrajectoryStep) -> str:
     return json.dumps(step.action_sequence, sort_keys=True, ensure_ascii=False)
 
 
+def is_idle_action_sequence(action_sequence: Sequence[Mapping[str, Any]]) -> bool:
+    """True if every step in `action_sequence` has zero keys, zero buttons, and zero scroll."""
+    if not action_sequence:
+        return True
+    for st in action_sequence:
+        if not isinstance(st, Mapping):
+            continue
+        if st.get("keys") or st.get("buttons") or st.get("scroll"):
+            return False
+    return True
+
+
 def filter_trajectories_for_training(
     records: Sequence[TrajectoryRecord],
     *,
@@ -110,6 +122,7 @@ def filter_trajectories_for_training(
     max_refusal_fraction: float = 0.20,
     steady_state_keep_stride: int = 3,
     max_steps_per_game: int = 400,
+    prune_idle_steps: bool = True,
     eval_root: str = "eval_games",
 ) -> tuple[list[TrajectoryRecord], TrajectoryFilterReport]:
     """Filter bad oracle runs & subsample redundant steady-state steps before SFT/DPO.
@@ -171,6 +184,9 @@ def filter_trajectories_for_training(
         for idx, step in enumerate(rec.steps):
             if len(filtered_steps) >= remaining_cap:
                 break
+            # Prune passive/empty noop sequences (`Lumine 2` 95% idle pruning) unless positive reward
+            if prune_idle_steps and is_idle_action_sequence(step.action_sequence) and step.delta_score <= 0.0 and step.source != "dagger":
+                continue
             sig = _step_action_signature(step)
             is_high_leverage = (
                 idx == 0

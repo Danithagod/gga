@@ -144,9 +144,9 @@ def test_motion_strip_normalized_coords_leak_guard_and_disjoint_split(tmp_path: 
     assert summary.image_mode == "motion_strip"
     assert summary.coord_space == "norm_1000"
     row = json.loads(out_sft.read_text(encoding="utf-8").splitlines()[0])
-    assert "Held:" in row["prompt"]
-    assert "Inflight Program:" in row["prompt"]
-    assert "Last Action:" in row["prompt"]
+    assert "Currently Held Inputs:" in row["prompt"]
+    assert "Inflight Prefix ([0..1000]):" in row["prompt"]
+    assert "Last Action Outcome:" in row["prompt"]
     assert "synth_game_" not in row["prompt"]  # Hidden game_id NEVER leaks into prompt!
     # Motion strip JPEG width should be > single frame width (120 * 2 + 2 = 242)
     from PIL import Image

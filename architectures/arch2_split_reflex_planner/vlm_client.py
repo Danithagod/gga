@@ -148,6 +148,16 @@ class VLMHTTPConfig:
             val = os.environ.get(self.api_key_env)
             if val:
                 return val
+            if os.name == "nt":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as rk:
+                        reg_val, _ = winreg.QueryValueEx(rk, self.api_key_env)
+                        if isinstance(reg_val, str) and reg_val:
+                            return reg_val
+                except Exception:
+                    pass
         return "EMPTY"
 
     def completions_url(self) -> str:
@@ -641,6 +651,138 @@ class OpenAICompatibleVLMClient:
                 pass
 
 
+def build_system1_system_prompt(output_format: str = "json") -> str:
+    """Single source of truth for System 1 system prompt (shared 1:1 by live inference & SFT export)."""
+    return SYSTEM1_DSL_SYSTEM_PROMPT if str(output_format or "json").lower() == "dsl" else SYSTEM1_VLM_SYSTEM_PROMPT
+
+
+def build_system1_user_text(
+    *,
+    viewport: tuple[int, int],
+    elapsed_s: float = 0.0,
+    remaining_s: float | None = None,
+    description: str = "",
+    controls: str = "",
+    tool_names: str = "sequence, click, drag, scroll, press_key, skip",
+    image_mode: str = "single_image",
+    has_prev_frame: bool = False,
+    enable_visual_overlays: bool = True,
+    blackboard_goal: str | None = None,
+    blackboard_subgoals: list[str] | tuple[str, ...] | None = None,
+    blackboard_target_spec: str | None = None,
+    blackboard_reflect_notes: str | None = None,
+    blackboard_key_map: dict[str, str] | None = None,
+    suppress_stale_menu: bool = False,
+    held: dict[str, Any] | None = None,
+    last_action: dict[str, Any] | None = None,
+    inflight_prefix: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    horizon_steps: int = 5,
+    output_format: str = "json",
+    stagnant_turns: int = 0,
+    last_click_norm1000: tuple[float, float] | list[float] | None = None,
+    loop_detected: bool = False,
+    is_frozen: bool = False,
+    failure_rules: list[str] | None = None,
+    vicor_guide: str = "",
+) -> str:
+    """Shared 1:1 System 1 user-prompt builder used by BOTH live `vlm_client.py` and `export.py`."""
+    vw, vh = max(1, int(viewport[0])), max(1, int(viewport[1]))
+    overlay_note = (
+        " Printed 100..900 border ruler & faint grid align 1:1 with [0..1000] coords; colored trails show moving objects."
+        if enable_visual_overlays
+        else ""
+    )
+    if last_click_norm1000 is not None and enable_visual_overlays:
+        overlay_note += (
+            f" Red PREV crosshair marks last missed click ({int(round(last_click_norm1000[0]))},"
+            f"{int(round(last_click_norm1000[1]))}) — adjust away from it."
+        )
+    mode_hint = (
+        "Side-by-side motion strip [LEFT=previous | RIGHT=current]. Ground all coordinates on RIGHT half in [0..1000]."
+        if (has_prev_frame and image_mode == "motion_strip")
+        else (
+            "Two full frames attached: Image 1 = previous, Image 2 = CURRENT. Ground on Image 2 in [0..1000]."
+            if (has_prev_frame and image_mode == "multi_image")
+            else "Single CURRENT frame attached (Decoupled Grounding). Ground all coordinates in [0..1000]."
+        )
+    ) + overlay_note
+    lines = [
+        f"Viewport: {vw}x{vh} | Elapsed: {float(elapsed_s):.1f}s"
+        + (f" | Remaining: {float(remaining_s):.0f}s" if isinstance(remaining_s, (int, float)) else ""),
+        f"Image Layout: {mode_hint}",
+    ]
+    if description.strip():
+        lines.append(f"Game Description: {description.strip()[:550]}")
+    if controls.strip():
+        lines.append(f"Game Controls: {controls.strip()[:550]}")
+    lines.append(f"Available Official Tools: {tool_names}")
+    if blackboard_goal is not None:
+        if suppress_stale_menu:
+            lines.append(
+                "Strategic Goal: Game is ALREADY ACTIVE (ignore stale start-screen plan) — use movement/aim/click controls to score!"
+            )
+        else:
+            lines.append(f"Strategic Goal: {blackboard_goal}")
+            if blackboard_subgoals:
+                lines.append(f"Subgoals: {list(blackboard_subgoals)}")
+            if blackboard_target_spec:
+                lines.append(f"Visual Target Spec: {blackboard_target_spec}")
+            if blackboard_reflect_notes:
+                lines.append(f"Coach Notes: {blackboard_reflect_notes}")
+        if blackboard_key_map:
+            lines.append(f"Suggested Key Map: {json.dumps(blackboard_key_map)}")
+    if held:
+        held_norm: dict[str, Any] = {
+            "keys": list(held.get("keys") or []),
+            "buttons": list(held.get("buttons") or []),
+        }
+        ptr = held.get("pointer")
+        if isinstance(ptr, (list, tuple)) and len(ptr) >= 2 and ptr[0] is not None and ptr[1] is not None:
+            held_norm["pointer_1000"] = [
+                max(0, min(1000, int(round(float(ptr[0]) * 1000.0 / max(vw - 1, 1))))),
+                max(0, min(1000, int(round(float(ptr[1]) * 1000.0 / max(vh - 1, 1))))),
+            ]
+        lines.append(f"Currently Held Inputs: {json.dumps(held_norm)}")
+    if last_action:
+        la_brief = {k: last_action[k] for k in ("tool", "ok", "error", "notice") if k in last_action}
+        if la_brief:
+            lines.append(f"Last Action Outcome: {json.dumps(la_brief)}")
+    if inflight_prefix:
+        norm_prefix: list[dict[str, Any]] = []
+        for st_item in inflight_prefix:
+            copy_st = {k: v for k, v in st_item.items() if k in ("keys", "buttons", "duration_ms")}
+            if st_item.get("x") is not None and st_item.get("y") is not None:
+                copy_st["x"] = max(0, min(1000, int(round(float(st_item["x"]) * 1000.0 / max(vw - 1, 1)))))
+                copy_st["y"] = max(0, min(1000, int(round(float(st_item["y"]) * 1000.0 / max(vh - 1, 1)))))
+            norm_prefix.append(copy_st)
+        lines.append(f"Inflight Prefix ([0..1000]): {json.dumps(norm_prefix)}")
+    if failure_rules:
+        lines.append("Failure Scratchpad (DO NOT REPEAT): " + " | ".join(failure_rules[:4]))
+    if loop_detected:
+        lines.append(
+            "LOOP WARNING: Playfield frames are repeating cyclically! Break out of this oscillation with a new direction or action."
+        )
+    if is_frozen:
+        lines.append(
+            "FROZEN SCREEN: <0.02% pixels changed for 12+ turns. Check for a Game Over / Restart / Start prompt or try an untried control."
+        )
+    elif stagnant_turns >= 2:
+        lines.append(
+            f"WARNING: Screen pixels UNCHANGED for {stagnant_turns} turns! "
+            "Your previous action had ZERO effect. STOP pressing Space/Enter/R to 'start' — the game is likely ALREADY ACTIVE. "
+            "Switch NOW to a DIFFERENT gameplay input from Game Controls (e.g., ArrowRight/d/w/ArrowUp to move, or left-click an active board tile/unit)."
+        )
+    if vicor_guide:
+        lines.append(f"ViCoR Event Triggered — Visual Cue: {vicor_guide[:240]}")
+    if str(output_format or "json").lower() == "dsl":
+        lines.append("Respond with ONE terse DSL action line (click/rclick/drag/seq) + optional `# <=8 word note`.")
+    else:
+        lines.append(
+            f"Respond with compact JSON: `thought` (<=12 words), `target_xy` ([x,y] in [0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
+        )
+    return "\n".join(lines)
+
+
 class OpenAIVLMSystem1Backend:
     """Real OpenAI-compatible HTTP System 1 Reflex Actor for Arch 2 (`5 Hz` RTC)."""
 
@@ -657,6 +799,8 @@ class OpenAIVLMSystem1Backend:
         self.client = client or OpenAICompatibleVLMClient(config)
         self.fallback_backend = fallback_backend
         self.fallback_count: int = 0
+        self.recorded_examples: list[dict[str, Any]] = []
+        self.record_examples: bool = False
 
     def predict_chunk(
         self,
@@ -685,100 +829,35 @@ class OpenAIVLMSystem1Backend:
         controls = str(info.get("controls") or "").strip()
         rem_s = info.get("remaining_s")
         tool_names = ", ".join(t.name for t in tools) if tools else "sequence, click, drag, scroll, press_key, skip"
-        overlay_note = (
-            " Printed 100..900 border ruler & faint grid align 1:1 with [0..1000] coords; colored trails show moving objects."
-            if self.config.enable_visual_overlays
-            else ""
-        )
-        if last_click_norm1000 is not None and self.config.enable_visual_overlays:
-            overlay_note += f" Red PREV crosshair marks last missed click ({int(round(last_click_norm1000[0]))},{int(round(last_click_norm1000[1]))}) — adjust away from it."
-        mode_hint = (
-            "Side-by-side motion strip [LEFT=previous | RIGHT=current]. Ground all coordinates on RIGHT half in [0..1000]."
-            if (prev_frame_rgb is not None and self.config.image_mode == "motion_strip")
-            else (
-                "Two full frames attached: Image 1 = previous, Image 2 = CURRENT. Ground on Image 2 in [0..1000]."
-                if (prev_frame_rgb is not None and self.config.image_mode == "multi_image")
-                else "Single CURRENT frame attached (Decoupled Grounding). Ground all coordinates in [0..1000]."
-            )
-        ) + overlay_note
-        lines = [
-            f"Viewport: {vw}x{vh} | Elapsed: {elapsed_s:.1f}s"
-            + (f" | Remaining: {float(rem_s):.0f}s" if isinstance(rem_s, (int, float)) else ""),
-            f"Image Layout: {mode_hint}",
-        ]
-        if desc:
-            lines.append(f"Game Description: {desc[:550]}")
-        if controls:
-            lines.append(f"Game Controls: {controls[:550]}")
-        lines.append(f"Available Official Tools: {tool_names}")
-        if blackboard.version > 0:
-            suppress_stale_menu = stagnant_turns >= 2 and blackboard.is_menu_goal()
-            if suppress_stale_menu:
-                lines.append(
-                    "Strategic Goal: Game is ALREADY ACTIVE (ignore stale start-screen plan) — use movement/aim/click controls to score!"
-                )
-            else:
-                lines.append(f"Strategic Goal: {blackboard.goal}")
-                lines.append(f"Subgoals: {list(blackboard.subgoal_hierarchy)}")
-                lines.append(f"Visual Target Spec: {blackboard.target_spec}")
-                if blackboard.reflect_notes:
-                    lines.append(f"Coach Notes: {blackboard.reflect_notes}")
-            lines.append(f"Suggested Key Map: {json.dumps(blackboard.key_map_dict())}")
-        if held:
-            held_norm: dict[str, Any] = {
-                "keys": list(held.get("keys") or []),
-                "buttons": list(held.get("buttons") or []),
-            }
-            ptr = held.get("pointer")
-            if isinstance(ptr, (list, tuple)) and len(ptr) >= 2 and ptr[0] is not None and ptr[1] is not None:
-                held_norm["pointer_1000"] = [
-                    max(0, min(1000, int(round(float(ptr[0]) * 1000.0 / max(vw - 1, 1))))),
-                    max(0, min(1000, int(round(float(ptr[1]) * 1000.0 / max(vh - 1, 1))))),
-                ]
-            lines.append(f"Currently Held Inputs: {json.dumps(held_norm)}")
-        if last_action:
-            la_brief = {
-                k: last_action[k]
-                for k in ("tool", "ok", "error", "notice")
-                if k in last_action
-            }
-            if la_brief:
-                lines.append(f"Last Action Outcome: {json.dumps(la_brief)}")
-        if inflight_prefix:
-            norm_prefix: list[dict[str, Any]] = []
-            for st_item in inflight_prefix:
-                copy_st = {k: v for k, v in st_item.items() if k in ("keys", "buttons", "duration_ms")}
-                if st_item.get("x") is not None and st_item.get("y") is not None:
-                    copy_st["x"] = max(0, min(1000, int(round(float(st_item["x"]) * 1000.0 / max(vw - 1, 1)))))
-                    copy_st["y"] = max(0, min(1000, int(round(float(st_item["y"]) * 1000.0 / max(vh - 1, 1)))))
-                norm_prefix.append(copy_st)
-            lines.append(f"Inflight Prefix ([0..1000]): {json.dumps(norm_prefix)}")
-        if failure_rules:
-            lines.append("Failure Scratchpad (DO NOT REPEAT): " + " | ".join(failure_rules[:4]))
-        if loop_detected:
-            lines.append(
-                "LOOP WARNING: Playfield frames are repeating cyclically! Break out of this oscillation with a new direction or action."
-            )
-        if is_frozen:
-            lines.append(
-                "FROZEN SCREEN: <0.02% pixels changed for 12+ turns. Check for a Game Over / Restart / Start prompt or try an untried control."
-            )
-        elif stagnant_turns >= 2:
-            lines.append(
-                f"WARNING: Screen pixels UNCHANGED for {stagnant_turns} turns! "
-                "Your previous action had ZERO effect. STOP pressing Space/Enter/R to 'start' — the game is likely ALREADY ACTIVE. "
-                "Switch NOW to a DIFFERENT gameplay input from Game Controls (e.g., ArrowRight/d/w/ArrowUp to move, or left-click an active board tile/unit)."
-            )
-        if vicor_guide:
-            lines.append(f"ViCoR Event Triggered — Visual Cue: {vicor_guide[:240]}")
         use_dsl = str(self.config.output_format or "json").lower() == "dsl"
-        if use_dsl:
-            lines.append("Respond with ONE terse DSL action line (click/rclick/drag/seq) + optional `# <=8 word note`.")
-        else:
-            lines.append(
-                f"Respond with compact JSON: `thought` (<=12 words), `target_xy` ([x,y] in [0..1000]), and 2-{min(4, max(2, horizon_steps))} `steps`."
-            )
-        user_text = "\n".join(lines)
+        user_text = build_system1_user_text(
+            viewport=(vw, vh),
+            elapsed_s=elapsed_s,
+            remaining_s=float(rem_s) if isinstance(rem_s, (int, float)) else None,
+            description=desc,
+            controls=controls,
+            tool_names=tool_names,
+            image_mode=self.config.image_mode,
+            has_prev_frame=prev_frame_rgb is not None,
+            enable_visual_overlays=self.config.enable_visual_overlays,
+            blackboard_goal=blackboard.goal if blackboard.version > 0 else None,
+            blackboard_subgoals=blackboard.subgoal_hierarchy if blackboard.version > 0 else None,
+            blackboard_target_spec=blackboard.target_spec if blackboard.version > 0 else None,
+            blackboard_reflect_notes=blackboard.reflect_notes if blackboard.version > 0 else None,
+            blackboard_key_map=blackboard.key_map_dict() if blackboard.version > 0 else None,
+            suppress_stale_menu=bool(blackboard.version > 0 and stagnant_turns >= 2 and blackboard.is_menu_goal()),
+            held=held,
+            last_action=last_action,
+            inflight_prefix=inflight_prefix,
+            horizon_steps=horizon_steps,
+            output_format=self.config.output_format,
+            stagnant_turns=stagnant_turns,
+            last_click_norm1000=last_click_norm1000,
+            loop_detected=loop_detected,
+            is_frozen=is_frozen,
+            failure_rules=failure_rules,
+            vicor_guide=vicor_guide,
+        )
         image_blocks = encode_frames_for_vlm(
             prev_frame_rgb,
             curr_frame_rgb,
@@ -892,6 +971,8 @@ class OpenAIVLMSystem2Backend:
         self.client = client or OpenAICompatibleVLMClient(config)
         self.fallback_backend = fallback_backend
         self.fallback_count: int = 0
+        self.recorded_examples: list[dict[str, Any]] = []
+        self.record_examples: bool = False
 
     def plan_update(
         self,
@@ -1000,6 +1081,18 @@ class OpenAIVLMSystem2Backend:
             raw_vg = data.get("visual_guide")
             if isinstance(raw_vg, str) and raw_vg.strip():
                 patch["visual_guide"] = raw_vg.strip()[:240]
+            if self.record_examples and patch and image_blocks:
+                img_u = image_blocks[0].get("image_url", {}).get("url")
+                if isinstance(img_u, str) and img_u:
+                    clean_s2 = {k: v for k, v in data.items() if k != "_reasoning"}
+                    self.recorded_examples.append(
+                        {
+                            "system_prompt": SYSTEM2_VLM_SYSTEM_PROMPT,
+                            "user_text": user_text,
+                            "image_url": img_u,
+                            "completion": json.dumps(clean_s2, ensure_ascii=False),
+                        }
+                    )
             return patch
         except Exception:
             self.fallback_count += 1

@@ -43,6 +43,12 @@ from gga_core.visual_prompts import (
     render_coordinate_ruler_overlay,
     render_motion_trails_overlay,
 )
+from architectures.arch2_split_reflex_planner.tier0_perception import CtlTracker
+from architectures.arch2_split_reflex_planner.vlm_client import (
+    SYSTEM2_VLM_SYSTEM_PROMPT,
+    build_system1_system_prompt,
+    build_system1_user_text,
+)
 
 _FORBIDDEN_STUDENT_PROMPT_TOKENS: tuple[str, ...] = (
     "__TRAIN_STATE__",
@@ -289,20 +295,24 @@ def _format_prompt(
             "Output strict JSON with structured Band B belief and official GGA v1.3 `steps`."
         )
     else:
+        # 1:1 shared System 1 prompt matching live `vlm_client.py`!
         subgoals = [n.label for n in step.subgoal_hierarchy]
-        fmt_instr = (
-            "Output ONE terse DSL line (`click X Y` / `drag X1 Y1 X2 Y2` / `seq 200 ArrowRight; ...`)."
-            if output_format == "dsl"
-            else 'Output compact JSON: {"thought": "<=12 words", "target_xy": [x_1000, y_1000] | null, "steps": [<GGA v1.3 steps>]}.'
-        )
-        prompt = (
-            f"Role: GGA Architecture 2 System 1 Reflex Actor (v1.3, 0 think tokens).\n"
-            f"Viewport: {vw}x{vh}. {frame_note} {coord_note}\n"
-            f"Controls: {record.brief_controls}\n"
-            f"Blackboard Goal: {step.goal}\n"
-            f"Subgoals: {', '.join(subgoals) or 'play_objective'}\n"
-            f"{state_block}"
-            f"{fmt_instr}"
+        prompt = build_system1_user_text(
+            viewport=step.viewport,
+            elapsed_s=step.elapsed_s,
+            remaining_s=step.remaining_s,
+            description=record.brief_description,
+            controls=record.brief_controls,
+            image_mode=image_mode,
+            has_prev_frame=len(step.frame_paths) >= 2,
+            enable_visual_overlays=True,
+            blackboard_goal=step.goal or "Play the active game objective and maximize score",
+            blackboard_subgoals=subgoals or ["play_objective"],
+            held=step.held or None,
+            last_action=step.last_action or None,
+            inflight_prefix=step.inflight_prefix or None,
+            horizon_steps=max(2, len(step.action_sequence) or 4),
+            output_format=output_format,
         )
     assert_no_privileged_leak_in_prompt(prompt, game_id=record.game_id)
     return prompt
@@ -499,6 +509,66 @@ def export_sft_jsonl(
     )
 
 
+def _build_coord_qa_replay_row(
+    rec: TrajectoryRecord,
+    step: TrajectoryStep,
+    img_ref: str,
+    *,
+    output_format: str = "json",
+) -> dict[str, Any] | None:
+    """Create a Visual-Anchor-preserving coordinate-QA row from a real frame via `CtlTracker`."""
+    if not step.frame_paths or not Path(step.frame_paths[-1]).is_file():
+        return None
+    try:
+        rgb = decode_image_bytes_to_rgb(Path(step.frame_paths[-1]).read_bytes())
+        tracker = CtlTracker()
+        tracker.update(rgb, viewport=step.viewport)
+        blobs = tracker.blobs(min_area=3, max_blobs=6)
+        if not blobs:
+            return None
+        b = blobs[0]
+        cx = max(20, min(980, int(round(b["x"]))))
+        cy = max(20, min(980, int(round(b["y"]))))
+    except Exception:
+        return None
+
+    sys_prompt = build_system1_system_prompt(output_format)
+    user_text = build_system1_user_text(
+        viewport=step.viewport,
+        elapsed_s=step.elapsed_s,
+        remaining_s=step.remaining_s,
+        description=rec.brief_description,
+        controls=rec.brief_controls,
+        image_mode="single_image",
+        has_prev_frame=False,
+        enable_visual_overlays=True,
+        blackboard_goal="Visual grounding check: locate and click the primary highlighted playfield entity",
+        blackboard_subgoals=["ground_entity_coords"],
+        horizon_steps=2,
+        output_format=output_format,
+    )
+    click_steps = [
+        {"buttons": ["left"], "x": cx, "y": cy, "duration_ms": 100},
+        {"x": cx, "y": cy, "duration_ms": 100},
+    ]
+    thought = f"Ground primary visual entity at [{cx},{cy}]"
+    completion = (
+        _steps_to_dsl(click_steps, thought=thought)
+        if output_format == "dsl"
+        else json.dumps({"thought": thought, "target_xy": [cx, cy], "steps": click_steps}, ensure_ascii=False)
+    )
+    return {
+        "messages": [
+            {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+            {"role": "user", "content": [{"type": "text", "text": user_text}, {"type": "image_url", "image_url": {"url": img_ref}}]},
+            {"role": "assistant", "content": [{"type": "text", "text": completion}]},
+        ],
+        "game_id": rec.game_id,
+        "genre": rec.genre.value,
+        "source": "coord_qa_replay",
+    }
+
+
 def export_unsloth_messages_jsonl(
     records: list[TrajectoryRecord],
     output_path: str | Path,
@@ -508,13 +578,27 @@ def export_unsloth_messages_jsonl(
     normalize_action_coords: bool = True,
     output_format: str = "json",
     enable_visual_overlays: bool = True,
+    include_system_prompt: bool = True,
+    include_coord_qa_replay: bool = False,
+    coord_qa_stride: int = 7,
+    s2_coach_examples: list[dict[str, Any]] | None = None,
     eval_root: str | Path = "eval_games",
     min_recommended_rows: int = 1000,
 ) -> AdaptionExportSummary:
-    """Export canonical trajectories directly into Unsloth/OpenAI multimodal `messages` JSONL."""
+    """Export canonical trajectories directly into Unsloth/OpenAI multimodal `messages` JSONL.
+
+    Matches live `vlm_client.py` 1:1 (including `system` role prompt, `640px` visual overlays,
+    optional ~15% coordinate-QA Visual-Anchor replay, and optional System 2 Coach multi-task rows).
+    """
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     rows = 0
+    s1_sys_prompt = (
+        SYSTEM2_VLM_SYSTEM_PROMPT
+        if arch_target == "arch2_s2"
+        else build_system1_system_prompt(output_format)
+    )
+    step_counter = 0
     with out.open("w", encoding="utf-8") as fh:
         for rec in records:
             rec.validate_for_training(eval_root=eval_root)
@@ -545,17 +629,60 @@ def export_unsloth_messages_jsonl(
                         user_parts.append({"type": "image_url", "image_url": {"url": u}})
                 elif isinstance(img_ref, str) and img_ref:
                     user_parts.append({"type": "image_url", "image_url": {"url": img_ref}})
+                msgs: list[dict[str, Any]] = []
+                if include_system_prompt:
+                    msgs.append({"role": "system", "content": [{"type": "text", "text": s1_sys_prompt}]})
+                msgs.append({"role": "user", "content": user_parts})
+                msgs.append({"role": "assistant", "content": [{"type": "text", "text": completion}]})
                 row = {
-                    "messages": [
-                        {"role": "user", "content": user_parts},
-                        {"role": "assistant", "content": [{"type": "text", "text": completion}]},
-                    ],
+                    "messages": msgs,
                     "game_id": rec.game_id,
                     "genre": rec.genre.value,
                     "source": step.source,
                 }
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
                 rows += 1
+                step_counter += 1
+
+                if (
+                    include_coord_qa_replay
+                    and arch_target == "arch2_s1"
+                    and isinstance(img_ref, str)
+                    and img_ref.startswith("data:image/")
+                    and coord_qa_stride > 0
+                    and (step_counter % coord_qa_stride) == 0
+                ):
+                    qa_row = _build_coord_qa_replay_row(rec, step, img_ref, output_format=output_format)
+                    if qa_row is not None:
+                        fh.write(json.dumps(qa_row, ensure_ascii=False) + "\n")
+                        rows += 1
+
+        # Optional multi-task System 2 Coach contact-sheet rows so self-coaching stays sharp
+        for ex in (s2_coach_examples or []):
+            s2_img = ex.get("image_url")
+            s2_usr = ex.get("user_text")
+            s2_cmp = ex.get("completion")
+            if not (isinstance(s2_img, str) and isinstance(s2_usr, str) and isinstance(s2_cmp, str)):
+                continue
+            s2_sys = str(ex.get("system_prompt") or SYSTEM2_VLM_SYSTEM_PROMPT)
+            s2_row = {
+                "messages": [
+                    {"role": "system", "content": [{"type": "text", "text": s2_sys}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": s2_usr},
+                            {"type": "image_url", "image_url": {"url": s2_img}},
+                        ],
+                    },
+                    {"role": "assistant", "content": [{"type": "text", "text": s2_cmp}]},
+                ],
+                "game_id": str(ex.get("game_id") or "s2_coach"),
+                "genre": str(ex.get("genre") or "coach"),
+                "source": "s2_coach",
+            }
+            fh.write(json.dumps(s2_row, ensure_ascii=False) + "\n")
+            rows += 1
 
     return AdaptionExportSummary(
         output_path=str(out),

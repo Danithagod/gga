@@ -102,7 +102,7 @@ def test_adaption_sft_dpo_exporters_and_anti_leakage(tmp_path: Path) -> None:
     assert sft_summary.rows_written == 1
     row = json.loads(sft_out.read_text(encoding="utf-8").strip())
     assert row["image"].startswith("data:image/jpeg;base64,")
-    assert "System 1 Reflex Actor" in row["prompt"]
+    assert "Viewport: 1600x1000" in row["prompt"] and "Strategic Goal:" in row["prompt"]
     parsed_completion = json.loads(row["completion"])
     assert parsed_completion["target_xy"] == [740, 310]
     assert "steps" in parsed_completion and "thought" in parsed_completion

@@ -151,6 +151,4 @@ window.addEventListener('keydown', () => { sc += 5; document.getElementById('sco
     assert "steps" in comp and "thought" in comp
 
     u_row = json.loads(unsloth_path.read_text(encoding="utf-8").splitlines()[0])
-    assert "messages" in u_row and len(u_row["messages"]) == 2
-    assert u_row["messages"][0]["role"] == "user"
-    assert u_row["messages"][1]["role"] == "assistant"
+    assert "messages" in u_row and [m["role"] for m in u_row["messages"]] == ["system", "user", "assistant"]

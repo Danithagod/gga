@@ -193,6 +193,9 @@ def collect_oracle_episode(
         eval_reader=game.dom_reader,
     )
     agent = agent_factory()
+    s2_backend = getattr(getattr(agent, "system2", None), "backend", None)
+    if s2_backend is not None and hasattr(s2_backend, "record_examples"):
+        s2_backend.record_examples = True
     safe = SafeOfficialAgent(agent, strict_validate=True)
 
     ep_id = f"distill_{game.game_id}_ep{episode_idx}_{int(time.time())}"
@@ -290,14 +293,21 @@ def collect_oracle_episode(
             steps=traj_steps,
         )
 
+    s2_examples: list[dict[str, Any]] = []
+    if s2_backend is not None and hasattr(s2_backend, "recorded_examples"):
+        for ex in s2_backend.recorded_examples:
+            s2_examples.append({**ex, "game_id": game.game_id, "genre": game.genre})
+
     telemetry = {
         "episode_id": ep_id,
         "game_id": game.game_id,
         "genre": game.genre,
         "steps_collected": len(traj_steps),
+        "s2_examples_collected": len(s2_examples),
         "max_score": round(max_score, 4),
         "wall_s": round(time.perf_counter() - t0, 2),
         "error": error_msg,
+        "_s2_examples": s2_examples,
     }
     return record, telemetry
 
@@ -378,10 +388,26 @@ def run_distillation_pipeline(
         require_positive_score=require_positive_score,
         max_menu_fraction=0.50,
         steady_state_keep_stride=2,
+        prune_idle_steps=True,
         eval_root=str(eval_root),
     )
 
     train_recs, val_recs = split_records_by_game_id(kept, val_fraction=val_fraction, seed=seed) if kept else ([], [])
+    kept_ep_ids = {r.episode_id for r in kept}
+    train_gids = {r.game_id for r in train_recs}
+    val_gids = {r.game_id for r in val_recs}
+    s2_train_ex: list[dict[str, Any]] = []
+    s2_val_ex: list[dict[str, Any]] = []
+    clean_ep_log: list[dict[str, Any]] = []
+    for tel in episodes_log:
+        ep_s2 = tel.pop("_s2_examples", [])
+        clean_ep_log.append(tel)
+        if tel.get("episode_id") in kept_ep_ids:
+            if tel.get("game_id") in train_gids:
+                s2_train_ex.extend(ep_s2)
+            elif tel.get("game_id") in val_gids:
+                s2_val_ex.extend(ep_s2)
+    episodes_log = clean_ep_log
 
     adaption_train = export_sft_jsonl(
         train_recs,
@@ -414,6 +440,10 @@ def run_distillation_pipeline(
         normalize_action_coords=True,
         output_format=output_format,
         enable_visual_overlays=enable_visual_overlays,
+        include_system_prompt=True,
+        include_coord_qa_replay=True,
+        coord_qa_stride=7,
+        s2_coach_examples=s2_train_ex,
         eval_root=eval_root,
     )
     unsloth_val = export_unsloth_messages_jsonl(
@@ -424,6 +454,9 @@ def run_distillation_pipeline(
         normalize_action_coords=True,
         output_format=output_format,
         enable_visual_overlays=enable_visual_overlays,
+        include_system_prompt=True,
+        include_coord_qa_replay=False,
+        s2_coach_examples=s2_val_ex,
         eval_root=eval_root,
         min_recommended_rows=50,
     )
@@ -439,6 +472,10 @@ def run_distillation_pipeline(
         "steps_kept": frep.steps_kept,
         "train_rows": adaption_train.rows_written,
         "val_rows": adaption_val.rows_written,
+        "unsloth_train_rows": unsloth_train.rows_written,
+        "unsloth_val_rows": unsloth_val.rows_written,
+        "s2_train_rows": len(s2_train_ex),
+        "s2_val_rows": len(s2_val_ex),
         "outputs": {
             "adaption_train": adaption_train.output_path,
             "adaption_val": adaption_val.output_path,
@@ -465,10 +502,12 @@ def run_distillation_pipeline(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Pause-the-Clock Oracle Distillation -> Adaption + Unsloth JSONL.")
-    parser.add_argument("--teacher-url", default=None, help="OpenAI-compatible teacher VLM URL (omit with --mock).")
+    parser.add_argument("--teacher-url", default=None, help="OpenAI-compatible teacher VLM URL (omit with --mock or --vultr-deepseek).")
     parser.add_argument("--teacher-model", default="Qwen/Qwen4-35B-A3B-FP8")
     parser.add_argument("--teacher-api-key", default=None)
-    parser.add_argument("--teacher-reasoning", default="low", choices=["off", "low", "medium", "high"])
+    parser.add_argument("--teacher-api-key-env", default=None, help="Env/HKCU variable holding the teacher API key.")
+    parser.add_argument("--vultr-deepseek", action="store_true", help="Use Vultr Inference `deepseek-v4.1-flash-1214` (reads VULTR_INFERENCE_API_KEY).")
+    parser.add_argument("--teacher-reasoning", default="off", choices=["off", "low", "medium", "high"])
     parser.add_argument("--teacher-timeout", type=float, default=30.0)
     parser.add_argument("--mock", action="store_true", help="Run with local CPU mock teacher for pipeline verification.")
     parser.add_argument("--games", nargs="*", default=None)
@@ -485,8 +524,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", default="studio_workspace/distill_run1")
     args = parser.parse_args(argv)
 
+    if args.vultr_deepseek:
+        args.teacher_url = "https://api.vultrinference.com/v1"
+        if args.teacher_model == "Qwen/Qwen4-35B-A3B-FP8":
+            args.teacher_model = "deepseek-v4.1-flash-1214"
+        args.teacher_api_key_env = args.teacher_api_key_env or "VULTR_INFERENCE_API_KEY"
+
     if not args.mock and not args.teacher_url:
-        parser.error("Provide --teacher-url or pass --mock for dry-run verification.")
+        parser.error("Provide --teacher-url, --vultr-deepseek, or --mock for dry-run verification.")
+
+    resolved_key = args.teacher_api_key
+    if not resolved_key and args.teacher_api_key_env:
+        from architectures.arch2_split_reflex_planner.vlm_client import VLMHTTPConfig
+
+        resolved_key = VLMHTTPConfig(
+            base_url=args.teacher_url,
+            model=args.teacher_model,
+            api_key_env=args.teacher_api_key_env,
+        ).resolved_api_key()
+        if resolved_key == "EMPTY":
+            parser.error(f"Could not resolve API key from env/registry variable {args.teacher_api_key_env!r}.")
 
     games = discover_training_games(
         include_studio=not args.no_studio,
@@ -506,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
         return SplitReflexPlannerAgent.from_vlm_endpoints(
             system1_url=args.teacher_url,
             system1_model=args.teacher_model,
-            system1_api_key=args.teacher_api_key,
+            system1_api_key=resolved_key,
             image_mode=args.image_mode,
             enable_visual_overlays=True,
             s1_output_format="dsl" if args.dsl else "json",
