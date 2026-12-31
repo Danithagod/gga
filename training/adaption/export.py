@@ -131,6 +131,7 @@ def _encode_image_ref(
             return "data:image/jpeg;base64," + base64.b64encode(existing_bytes[0]).decode("ascii")
 
     # Decoupled Grounding (`single_image`): latest frame ONLY + optional motion trails & coordinate ruler
+    # Resize to max_dim=640 BEFORE drawing overlays to match live `vlm_client.py` 1:1 (and keep JSONL compact!)
     latest = frame_paths[-1]
     if not embed_base64:
         return latest
@@ -139,11 +140,26 @@ def _encode_image_ref(
         raw_bytes = p.read_bytes()
         if enable_visual_overlays:
             try:
-                curr_rgb = decode_image_bytes_to_rgb(raw_bytes)
+                from PIL import Image
+                import numpy as np
+
+                def _shrink_640(arr: np.ndarray, max_dim: int = 640) -> np.ndarray:
+                    h, w = arr.shape[:2]
+                    longest = max(h, w)
+                    if longest <= max_dim:
+                        return arr
+                    sc = max_dim / float(longest)
+                    im = Image.fromarray(arr.astype(np.uint8, copy=False), mode="RGB").resize(
+                        (max(16, int(round(w * sc))), max(16, int(round(h * sc)))),
+                        Image.Resampling.BILINEAR,
+                    )
+                    return np.asarray(im, dtype=np.uint8)
+
+                curr_rgb = _shrink_640(decode_image_bytes_to_rgb(raw_bytes), 640)
                 annotated = curr_rgb
                 if len(frame_paths) >= 2 and Path(frame_paths[-2]).is_file():
                     try:
-                        prev_rgb = decode_image_bytes_to_rgb(Path(frame_paths[-2]).read_bytes())
+                        prev_rgb = _shrink_640(decode_image_bytes_to_rgb(Path(frame_paths[-2]).read_bytes()), 640)
                         if prev_rgb.shape == curr_rgb.shape:
                             annotated = render_motion_trails_overlay([prev_rgb, curr_rgb])
                     except Exception:

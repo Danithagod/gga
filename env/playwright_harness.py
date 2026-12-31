@@ -188,6 +188,7 @@ class PlaywrightGGAHarness:
         self._last_grid_image: bytes = b""
         self._last_eval_score: float | None = None
         self.best_eval_score: float | None = None
+        self._allow_navigation: bool = True
 
     def tools(self) -> list[ToolSpec]:
         return official_tools(*self.config.viewport)
@@ -267,6 +268,13 @@ class PlaywrightGGAHarness:
         self._page = self._context.new_page()
         game_page = self._page
         self._context.on("page", lambda p: None if p is game_page else p.close())
+        # Prevent accidental clicks on header "Back to Hub" <a> links from destroying game context
+        def _guard_nav(route: Any) -> None:
+            if not self._allow_navigation and route.request.is_navigation_request() and route.request.frame == game_page.main_frame:
+                route.abort("blockedbyclient")
+            else:
+                route.continue_()
+        self._page.route("**/*", _guard_nav)
 
     def _capture_jpeg(self) -> bytes:
         assert self._page is not None
@@ -289,7 +297,11 @@ class PlaywrightGGAHarness:
         self._last_eval_score = None
         self.best_eval_score = None
         url = self._ensure_http_server()
-        self._page.goto(url, wait_until="load")
+        self._allow_navigation = True
+        try:
+            self._page.goto(url, wait_until="load")
+        finally:
+            self._allow_navigation = False
         if self.config.read_train_state:
             try:
                 self._page.evaluate(TRAIN_STATE_RESET_JS)
