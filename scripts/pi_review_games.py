@@ -118,12 +118,11 @@ def _run_qa(catalog: StudioCatalog, game_id: str) -> dict[str, Any]:
     html_path, serve_root = catalog.entry_file_path(game_id)
     qa = run_playwright_qa(
         html_path,
+        catalog.probes_dir(game_id),
         viewport=(entry.viewport[0], entry.viewport[1]),
         full_viewport=entry.full_viewport,
         qa_profile=entry.qa_profile,
-        probes_out_dir=catalog.probes_dir(game_id),
         bundle_root=serve_root if entry.is_bundle else None,
-        headless=True,
     )
     catalog.save_qa_report(game_id, qa)
     return qa
@@ -146,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=3, help="Concurrent Pi review workers.")
     parser.add_argument("--run-timeout", type=float, default=420.0)
     parser.add_argument("--max-usd", type=float, default=0.80)
+    parser.add_argument("--qa-only", action="store_true", help="Run Chromium QA (+ 1 auto-repair + rollback) without re-running the initial Pi edit.")
     parser.add_argument("--workspace-dir", default="studio_workspace")
     args = parser.parse_args(argv)
 
@@ -168,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     session_start = time.time()
+    session_perf0 = time.perf_counter()
     print_lock = threading.Lock()
     qa_lock = threading.Lock()
     results: list[dict[str, Any]] = []
@@ -208,25 +209,28 @@ def main(argv: list[str] | None = None) -> int:
             item["error"] = str(exc)
             return item
 
-        sheet_b64 = build_probe_contact_sheet_data_url(catalog.probes_dir(game_id))
-        _log(f"[{idx}/{len(targets)}] Reviewing `{game_id}` ({entry_before.genre}, v{prev_rev}, sheet={'yes' if sheet_b64 else 'no'})...")
-
         try:
-            snap = pi.start_edit_run(
-                game_id,
-                _REVIEW_INSTRUCTION,
-                model=args.model,
-                screenshot_b64=sheet_b64,
-                wait=True,
-            )
-            ev = ledger.record_from_pi_run(snap, operation="review_simplify")
-            item["cost_usd"] = round(item["cost_usd"] + ev.cost_usd, 6)
-            item["verdict"] = _extract_verdict(str(snap.get("assistant_text") or ""))
-            if snap.get("status") != "completed":
-                item["error"] = str(snap.get("error") or f"Pi status={snap.get('status')}")
-                item["duration_s"] = round(time.perf_counter() - t0, 2)
-                _log(f"  -> {game_id}: PI FAILED ({item['error']}) | ${item['cost_usd']:.4f} | {item['duration_s']:.1f}s")
-                return item
+            if not args.qa_only:
+                sheet_b64 = build_probe_contact_sheet_data_url(catalog.probes_dir(game_id))
+                _log(f"[{idx}/{len(targets)}] Reviewing `{game_id}` ({entry_before.genre}, v{prev_rev}, sheet={'yes' if sheet_b64 else 'no'})...")
+                snap = pi.start_edit_run(
+                    game_id,
+                    _REVIEW_INSTRUCTION,
+                    model=args.model,
+                    screenshot_b64=sheet_b64,
+                    wait=True,
+                )
+                ev = ledger.record_from_pi_run(snap, operation="review_simplify")
+                item["cost_usd"] = round(item["cost_usd"] + ev.cost_usd, 6)
+                item["verdict"] = _extract_verdict(str(snap.get("assistant_text") or ""))
+                if snap.get("status") != "completed":
+                    item["error"] = str(snap.get("error") or f"Pi status={snap.get('status')}")
+                    item["duration_s"] = round(time.perf_counter() - t0, 2)
+                    _log(f"  -> {game_id}: PI FAILED ({item['error']}) | ${item['cost_usd']:.4f} | {item['duration_s']:.1f}s")
+                    return item
+            else:
+                _log(f"[{idx}/{len(targets)}] Verifying `{game_id}` (v{prev_rev}) via Chromium QA...")
+                rollback_target = max(0, prev_rev - 1) if prev_rev > 0 else 0
 
             # Run real headless Chromium QA serially (avoids Playwright resource spikes)
             with qa_lock:
@@ -254,11 +258,12 @@ def main(argv: list[str] | None = None) -> int:
             item["qa_passed"] = bool(qa.get("passed"))
             if not item["qa_passed"]:
                 # Safety rollback so we NEVER break an already-working game
+                rb_rev = rollback_target if args.qa_only else prev_rev
                 with qa_lock:
-                    catalog.rollback_revision(game_id, prev_rev)
+                    catalog.rollback_revision(game_id, rb_rev)
                     _run_qa(catalog, game_id)
                 item["rolled_back"] = True
-                item["error"] = "QA failed after simplification; rolled back to pre-review revision."
+                item["error"] = f"QA failed after simplification; rolled back to v{rb_rev}."
 
             entry_after = catalog.get_entry(game_id)
             item["rev_after"] = entry_after.current_revision
@@ -286,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = {
         "started_at": session_start,
-        "duration_s": round(time.perf_counter() - session_start, 2),
+        "duration_s": round(time.perf_counter() - session_perf0, 2),
         "model": args.model,
         "total_reviewed": len(results),
         "qa_passed": sum(1 for r in results if r["qa_passed"] and not r["rolled_back"]),
