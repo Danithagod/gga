@@ -24,6 +24,7 @@ from architectures.arch2_split_reflex_planner.vlm_client import (
     VLMHTTPConfig,
     encode_frames_for_vlm,
     parse_terse_dsl,
+    sanitize_predicted_steps,
 )
 from gga_core.dataset import SubgoalNode, TrajectoryRecord, TrajectoryStep
 from gga_core.official import Observation, tools as official_tools
@@ -293,3 +294,30 @@ def test_p31_export_unified_schema_dsl_messages_and_colab_compat(tmp_path: Path)
     assert "save_pretrained_merged" in nb_src
     assert "--moe-backend" in nb_src
     assert "Qwen/Qwen4-35B-A3B-FP8" in nb_src
+
+
+def test_click_auto_release_guard_preserves_drags() -> None:
+    # Stationary single-step button click -> MUST append a release step so DOM click fires
+    click_steps = sanitize_predicted_steps(
+        [{"buttons": ["left"], "x": 500, "y": 600, "duration_ms": 100}],
+        viewport=(1600, 1000),
+        horizon_steps=4,
+        coords_are_norm1000=True,
+    )
+    assert len(click_steps) == 2
+    assert click_steps[0]["buttons"] == ["left"]
+    assert not click_steps[1].get("buttons")
+
+    # Drag with moving coordinates -> MUST NOT append an early release step
+    drag_steps = sanitize_predicted_steps(
+        [
+            {"buttons": ["left"], "x": 200, "y": 300, "duration_ms": 150},
+            {"buttons": ["left"], "x": 700, "y": 300, "duration_ms": 200},
+        ],
+        viewport=(1600, 1000),
+        horizon_steps=4,
+        coords_are_norm1000=True,
+    )
+    assert len(drag_steps) == 2
+    assert drag_steps[0]["buttons"] == ["left"] and drag_steps[1]["buttons"] == ["left"]
+

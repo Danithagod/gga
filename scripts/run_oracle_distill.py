@@ -25,6 +25,7 @@ Usage (Colab G4 teacher -> Training Run #1 dataset):
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import sys
 import time
@@ -315,6 +316,7 @@ def run_distillation_pipeline(
     enable_visual_overlays: bool = True,
     seed: int = 42,
     eval_root: Path = Path("eval_games"),
+    concurrency: int = 1,
 ) -> dict[str, Any]:
     """Collect teacher trajectories, filter, and export Adaption + Unsloth JSONL datasets."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -322,32 +324,54 @@ def run_distillation_pipeline(
     records: list[TrajectoryRecord] = []
     episodes_log: list[dict[str, Any]] = []
 
-    total_runs = len(games) * max(1, int(episodes_per_game))
-    run_idx = 0
+    jobs: list[tuple[int, TrainGameSource, int]] = []
+    idx = 0
     for game in games:
         for ep in range(max(1, int(episodes_per_game))):
-            run_idx += 1
-            print(
-                f"[{run_idx}/{total_runs}] Oracle distill `{game.game_id}` ({game.genre}, ep {ep + 1}/{episodes_per_game}, {ticks} ticks)...",
-                flush=True,
-            )
-            rec, tel = collect_oracle_episode(
-                game,
-                episode_idx=ep,
-                frames_root=frames_root,
-                ticks=ticks,
-                seed=seed,
-                agent_factory=agent_factory,
-                eval_root=eval_root,
-            )
+            idx += 1
+            jobs.append((idx, game, ep))
+    total_runs = len(jobs)
+
+    def _run_job(job: tuple[int, TrainGameSource, int]) -> tuple[int, TrajectoryRecord | None, dict[str, Any]]:
+        run_i, g, ep_i = job
+        print(
+            f"[{run_i}/{total_runs}] Oracle distill `{g.game_id}` ({g.genre}, ep {ep_i + 1}/{episodes_per_game}, {ticks} ticks)...",
+            flush=True,
+        )
+        rec, tel = collect_oracle_episode(
+            g,
+            episode_idx=ep_i,
+            frames_root=frames_root,
+            ticks=ticks,
+            seed=seed,
+            agent_factory=agent_factory,
+            eval_root=eval_root,
+        )
+        print(
+            f"   -> [{run_i}/{total_runs}] {g.game_id:<28} steps={tel['steps_collected']:3d} | "
+            f"max_score={tel['max_score']:7.2f} | wall={tel['wall_s']:5.1f}s | err={tel['error']}",
+            flush=True,
+        )
+        return run_i, rec, tel
+
+    workers = max(1, int(concurrency))
+    if workers == 1:
+        for job in jobs:
+            _, rec, tel = _run_job(job)
             episodes_log.append(tel)
             if rec is not None:
                 records.append(rec)
-            print(
-                f"   -> steps={tel['steps_collected']:3d} | max_score={tel['max_score']:7.2f} | "
-                f"wall={tel['wall_s']:5.1f}s | err={tel['error']}",
-                flush=True,
-            )
+    else:
+        ordered_results: list[tuple[int, TrajectoryRecord | None, dict[str, Any]]] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_run_job, job) for job in jobs]
+            for fut in as_completed(futs):
+                ordered_results.append(fut.result())
+        ordered_results.sort(key=lambda x: x[0])
+        for _, rec, tel in ordered_results:
+            episodes_log.append(tel)
+            if rec is not None:
+                records.append(rec)
 
     kept, frep = filter_trajectories_for_training(
         records,
@@ -451,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-games", type=int, default=40)
     parser.add_argument("--no-studio", action="store_true")
     parser.add_argument("--no-mit", action="store_true")
+    parser.add_argument("--scored-only", action="store_true", help="Skip MIT games without an auto-discovered DOM score hook.")
+    parser.add_argument("--concurrency", type=int, default=1, help="Parallel Playwright workers hitting vLLM continuous batching (e.g. 3-4 on A100).")
     parser.add_argument("--ticks", type=int, default=40)
     parser.add_argument("--episodes-per-game", type=int, default=1)
     parser.add_argument("--allow-zero-score", action="store_true")
@@ -468,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
         only_game_ids=args.games,
         max_games=args.max_games,
     )
+    if args.scored_only:
+        games = [g for g in games if g.read_train_state or g.dom_reader is not None]
     if not games:
         print("No training games discovered!", file=sys.stderr)
         return 1
@@ -500,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
         require_positive_score=not args.allow_zero_score,
         image_mode=args.image_mode,
         output_format="dsl" if args.dsl else "json",
+        concurrency=args.concurrency,
     )
     return 0
 

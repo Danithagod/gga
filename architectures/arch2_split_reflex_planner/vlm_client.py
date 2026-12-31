@@ -64,18 +64,19 @@ _VALID_BUTTONS = frozenset({"left", "middle", "right"})
 SYSTEM1_VLM_SYSTEM_PROMPT = (
     "You are an expert Generalist Gaming Agent playing a live browser game under Kaggle GGA API v1.3.\n"
     "Output ONLY a compact valid JSON object (NO markdown, NO extra text):\n"
-    '{"thought":"<MAX 12 WORDS: state + target [x,y] + action>","target_xy":[500,500],"steps":[...]}\n'
+    '{"thought":"<MAX 12 WORDS: state + visible target [x,y] + action>","target_xy":[500,500],"steps":[...]}\n'
     "Strict Rules:\n"
-    "- KEEP `thought` ULTRA-SHORT (<=12 words, telegraphic, e.g. 'Active: move right + shoot drone [340,420]'). Never write long paragraphs.\n"
+    "- KEEP `thought` ULTRA-SHORT (<=12 words, grounded strictly in what is visible on THIS screen). Never invent enemies or objects not on screen.\n"
     "- SCORE 0 DOES NOT MEAN MENU! If a character, ship, car, grid, map, or HUD hearts/lives/timer are visible without a blocking centered Start/Play button, the game is ALREADY LIVE — NEVER spam Space/Enter to 'start' an active game; move, aim, click tiles, or shoot to score!\n"
     "- EPISODE CONTINUITY: The episode never ends early; keep scoring or restart immediately on GAME OVER until remaining_s == 0.\n"
     "- TRUST THE SCREENSHOT over any stale Coach goal. Use the printed 100..900 border ruler grid directly as your [0..1000] coordinates (0=left/top, 1000=right/bottom). If a red PREV crosshair is drawn, nudge away from that missed spot.\n"
     "- NEVER click Restart/Reset/Menu/Mute HUD buttons or press R/Escape unless GAME OVER / RETRY is explicitly shown.\n"
     "- Output 2 to 4 steps per turn (200 ms each). Omit buttons/x/y on pure keyboard steps; include both x and y whenever buttons is non-empty.\n"
-    "Examples:\n"
-    '  - Platformer run+jump: [{"keys":["ArrowRight"],"duration_ms":200},{"keys":["ArrowRight","Space"],"duration_ms":200},{"keys":["ArrowRight"],"duration_ms":200}]\n'
-    '  - Shooter move+aim+fire: [{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200},{"keys":["d","Space"],"buttons":["left"],"x":720,"y":310,"duration_ms":200}]\n'
-    '  - Click tile/button: [{"buttons":["left"],"x":500,"y":600,"duration_ms":100},{"duration_ms":100}]\n'
+    "- To CLICK a button or tile, ALWAYS follow the pressed step with a release step: [{\"buttons\":[\"left\"],\"x\":X,\"y\":Y,\"duration_ms\":100},{\"x\":X,\"y\":Y,\"duration_ms\":100}].\n"
+    "Format templates:\n"
+    '  - Move/jump: [{"keys":["ArrowRight"],"duration_ms":200},{"keys":["ArrowRight","Space"],"duration_ms":200}]\n'
+    '  - Move+aim+fire: [{"keys":["d"],"buttons":["left"],"x":620,"y":380,"duration_ms":200},{"keys":["d"],"buttons":["left"],"x":620,"y":380,"duration_ms":200}]\n'
+    '  - Click UI/tile: [{"buttons":["left"],"x":500,"y":600,"duration_ms":100},{"x":500,"y":600,"duration_ms":100}]\n'
 )
 
 SYSTEM1_DSL_SYSTEM_PROMPT = (
@@ -444,6 +445,23 @@ def sanitize_predicted_steps(
 
     if not cleaned_raw:
         return ()
+
+    # Auto-release guard for pure stationary clicks: under official GGA v1.3, `sequence` holds the
+    # final step's buttons until replaced. If a VLM emits a stationary button-only click with no
+    # trailing release step (NOT a drag where x/y moves, and NOT move+fire with keys held), append
+    # a 100 ms release step so DOM `mouseup`/`click` events reliably fire!
+    last_st = cleaned_raw[-1]
+    if last_st.get("buttons") and all(not s.get("keys") for s in cleaned_raw):
+        coords_set = {
+            (s.get("x"), s.get("y"))
+            for s in cleaned_raw
+            if s.get("x") is not None and s.get("y") is not None
+        }
+        if len(coords_set) == 1:
+            rx, ry = next(iter(coords_set))
+            if len(cleaned_raw) >= max(2, horizon_steps):
+                cleaned_raw = cleaned_raw[: max(1, horizon_steps - 1)]
+            cleaned_raw.append({"keys": [], "buttons": [], "x": rx, "y": ry, "duration_ms": 100})
 
     if coords_are_norm1000:
         denorm = denormalize_action_sequence_coords(cleaned_raw, (vw, vh))

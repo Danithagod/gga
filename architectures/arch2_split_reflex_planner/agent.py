@@ -394,8 +394,8 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     )
                     self._pending_restart_key = None
 
-        if self.system1.loop_detected:
-            self.scratchpad.record_failure("cyclic_loop", "Cyclic playfield loop detected — change direction/action")
+        # Keep cyclic_loop as a live per-turn hint (passed via system1.loop_detected) rather than
+        # polluting the 150s persistent FailureScratchpad after the agent has already broken out.
 
         cur_snap = self.blackboard.read()
         self._apply_coach_tier0_update(cur_snap)

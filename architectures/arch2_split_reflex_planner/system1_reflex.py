@@ -202,11 +202,15 @@ class System1ReflexActor:
             self.stagnant_turns = 0
             self.frozen_turns = 0
 
-        # <0.5 ms 64-bit playfield dHash cyclic-loop detector (ignores top/bottom HUD strips)
+        # <0.5 ms 64-bit playfield dHash cyclic-loop detector (ignores top/bottom HUD strips).
+        # Require a true revisit of a NON-adjacent earlier frame after leaving it (prevents false
+        # triggers on low-entropy scrolling skies/backgrounds!).
         h64 = compute_playfield_dhash(curr_rgb)
-        recent = self._dhash_window[-10:]
-        near_matches = sum(1 for old_h in recent if hamming_distance_64(h64, old_h) <= 4)
-        self.loop_detected = self.stagnant_turns == 0 and len(recent) >= 4 and near_matches >= 3
+        recent = self._dhash_window[-12:]
+        non_adj = recent[:-2] if len(recent) >= 6 else []
+        left_prev = bool(recent and hamming_distance_64(h64, recent[-1]) > 2)
+        near_matches = sum(1 for old_h in non_adj if hamming_distance_64(h64, old_h) <= 2)
+        self.loop_detected = self.stagnant_turns == 0 and left_prev and near_matches >= 3
         self._dhash_window.append(h64)
         if len(self._dhash_window) > 16:
             self._dhash_window = self._dhash_window[-16:]
