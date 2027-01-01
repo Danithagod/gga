@@ -129,7 +129,7 @@ class VLMHTTPConfig:
     api_key: str | None = None
     api_key_env: str | None = None
     timeout_s: float = 3.0
-    max_tokens: int = 224
+    max_tokens: int = 384
     temperature: float = 0.0
     image_mode: str = "single_image"  # "single_image" (Decoupled Grounding) | "multi_image" | "motion_strip"
     jpeg_quality: int = 85
@@ -284,7 +284,7 @@ def parse_terse_dsl(
             x, y = float(toks[1]), float(toks[2])
             target_xy = (float(np.clip(x / 1000.0, 0.0, 1.0)), float(np.clip(y / 1000.0, 0.0, 1.0)))
             raw_steps.append({"buttons": [btn], "x": x, "y": y, "duration_ms": 100})
-            raw_steps.append({"duration_ms": 100})
+            raw_steps.append({"x": x, "y": y, "duration_ms": 100})
     elif low.startswith("drag "):
         toks = cmd_part.split()
         if len(toks) >= 5:

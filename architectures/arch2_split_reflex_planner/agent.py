@@ -210,7 +210,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 model=system1_model,
                 api_key=s1_key,
                 timeout_s=system1_timeout_s,
-                max_tokens=640 if s1_think else (96 if s1_output_format == "dsl" else 224),
+                max_tokens=640 if s1_think else (96 if s1_output_format == "dsl" else 384),
                 temperature=0.1 if s1_think else 0.0,
                 image_mode=image_mode,
                 max_image_dim=max_image_dim,

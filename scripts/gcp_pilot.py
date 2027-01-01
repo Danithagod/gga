@@ -612,6 +612,13 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--label", required=True)
     p_eval.add_argument("--ticks", type=int, default=25)
     p_eval.add_argument("--seed", type=int, default=42)
+    p_eval.add_argument("--tier0", action="store_true")
+    p_eval.add_argument("--s1-output-format", default="json", choices=["json", "dsl"])
+    p_eval.add_argument("--s2-url", default=None)
+    p_eval.add_argument("--s2-model", default=None)
+    p_eval.add_argument("--s2-api-key-env", default=None)
+    p_eval.add_argument("--async-s2", action="store_true")
+    p_eval.add_argument("--no-s2", action="store_true")
     p_eval.add_argument("--baseline-report", default=str(DEFAULT_BASELINE_REPORT))
     p_eval.add_argument("--save-report", default=None)
 
@@ -625,9 +632,21 @@ def main(argv: list[str] | None = None) -> int:
     p_cycle.add_argument("--lora-rank", type=int, default=16)
     p_cycle.add_argument("--vision-layers", action="store_true")
     p_cycle.add_argument("--ticks", type=int, default=25)
+    p_cycle.add_argument("--tier0", action="store_true")
+    p_cycle.add_argument("--s1-output-format", default="json", choices=["json", "dsl"])
+    p_cycle.add_argument("--s2-url", default=None)
+    p_cycle.add_argument("--s2-model", default=None)
+    p_cycle.add_argument("--s2-api-key-env", default=None)
+    p_cycle.add_argument("--async-s2", action="store_true")
+    p_cycle.add_argument("--no-s2", action="store_true")
     p_cycle.add_argument("--baseline-report", default=str(DEFAULT_BASELINE_REPORT))
     p_cycle.add_argument("--save-report", default=None)
     p_cycle.add_argument("--gcs-bucket", default="", help="Optional gs:// bucket to sync merged_16bit after training.")
+
+    p_merge = sub.add_parser("merge-adapter", help="Upload a local adapter.zip and merge into merged_16bit on the VM.")
+    p_merge.add_argument("--adapter-zip", required=True)
+    p_merge.add_argument("--base-model", required=True)
+    p_merge.add_argument("--run-name", required=True)
 
     p_push = sub.add_parser("gcs-push", help="Push a VM file/dir directly to GCS over internal GCP network.")
     p_push.add_argument("--remote-path", required=True)
@@ -665,16 +684,42 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.cmd == "eval":
+        s2_key = os.environ.get(args.s2_api_key_env) if args.s2_api_key_env else None
         rec = eval_served_model(
             label=args.label,
             ticks=args.ticks,
             seed=args.seed,
+            enable_tier0=args.tier0,
+            s1_output_format=args.s1_output_format,
+            s2_url=args.s2_url,
+            s2_model=args.s2_model,
+            s2_api_key=s2_key,
+            enable_async_s2=args.async_s2,
+            self_coach_system2=not args.no_s2,
             baseline_report=Path(args.baseline_report),
         )
         if args.save_report:
             sp = Path(args.save_report)
             sp.parent.mkdir(parents=True, exist_ok=True)
             sp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+        return 0
+    if args.cmd == "merge-adapter":
+        ensure_instance_running(instance=args.instance, zone=args.zone, project=args.project)
+        az = Path(args.adapter_zip)
+        remote_zip = f"/content/{args.run_name}_adapter.zip"
+        scp_to_remote(az, remote_zip, instance=args.instance, zone=args.zone, project=args.project)
+        res = exec_remote_py(
+            REMOTE_SCRIPTS_DIR / "merge_adapter_remote.py",
+            env={
+                "GGA_ADAPTER_ZIP": remote_zip,
+                "GGA_BASE_MODEL": args.base_model,
+                "GGA_RUN_NAME": args.run_name,
+            },
+            instance=args.instance,
+            zone=args.zone,
+            project=args.project,
+        )
+        print(json.dumps(res, indent=2), flush=True)
         return 0
     if args.cmd == "cycle":
         metrics = train_sft_gcp(
@@ -705,9 +750,17 @@ def main(argv: list[str] | None = None) -> int:
             zone=args.zone,
             project=args.project,
         )
+        s2_key = os.environ.get(args.s2_api_key_env) if args.s2_api_key_env else None
         rec = eval_served_model(
             label=args.run_name,
             ticks=args.ticks,
+            enable_tier0=args.tier0,
+            s1_output_format=args.s1_output_format,
+            s2_url=args.s2_url,
+            s2_model=args.s2_model,
+            s2_api_key=s2_key,
+            enable_async_s2=args.async_s2,
+            self_coach_system2=not args.no_s2,
             baseline_report=Path(args.baseline_report),
         )
         if args.save_report:

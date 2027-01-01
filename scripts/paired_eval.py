@@ -57,6 +57,8 @@ class ArmConfig:
     s1_reasoning_effort: str = "off"
     s2_reasoning_effort: str = "off"
     enable_tier0_plant: bool = False
+    enable_async_s2: bool = False
+    self_coach_system2: bool = True
     s1_timeout_s: float = 20.0
 
 
@@ -131,8 +133,8 @@ def _build_arm_agent(arm: ArmConfig) -> Any:
             s1_output_format=arm.s1_output_format,
             s1_reasoning_effort=arm.s1_reasoning_effort,
             s2_reasoning_effort=arm.s2_reasoning_effort,
-            enable_async_thread=False,
-            self_coach_system2=True,
+            enable_async_thread=arm.enable_async_s2,
+            self_coach_system2=arm.self_coach_system2,
             enable_tier0_plant=arm.enable_tier0_plant,
             system1_timeout_s=arm.s1_timeout_s,
             system2_timeout_s=max(arm.s1_timeout_s, 20.0),

@@ -413,6 +413,12 @@ def eval_served_model(
     clock_mode: str = "realtime_20fps",
     seed: int = 42,
     enable_tier0: bool = False,
+    s1_output_format: str = "json",
+    s2_url: str | None = None,
+    s2_model: str | None = None,
+    s2_api_key: str | None = None,
+    enable_async_s2: bool = False,
+    self_coach_system2: bool = True,
     record_video: bool = True,
     baseline_report: Path = DEFAULT_BASELINE_REPORT,
     ledger_file: Path = DEFAULT_LEDGER_FILE,
@@ -425,7 +431,10 @@ def eval_served_model(
     model = str(ep["model"])
     key = str(ep["api_key"])
     os.environ["GGA_S1_API_KEY"] = key
-    os.environ["GGA_S2_API_KEY"] = key
+    eff_s2_url = s2_url if s2_url is not None else (url if self_coach_system2 else None)
+    eff_s2_model = s2_model or model
+    eff_s2_key = s2_api_key or key
+    os.environ["GGA_S2_API_KEY"] = eff_s2_key
 
     manifest = json.loads((_REPO_ROOT / "eval_games" / "manifest.json").read_text(encoding="utf-8"))
     gmap = {g["game_id"]: g for g in manifest["games"]}
@@ -445,12 +454,15 @@ def eval_served_model(
         s1_url=url,
         s1_model=model,
         s1_api_key=key,
-        s2_url=url,
-        s2_model=model,
-        s2_api_key=key,
+        s2_url=eff_s2_url,
+        s2_model=eff_s2_model,
+        s2_api_key=eff_s2_key,
         image_mode="single_image",
         enable_visual_overlays=True,
+        s1_output_format=s1_output_format,
         enable_tier0_plant=enable_tier0,
+        enable_async_s2=enable_async_s2,
+        self_coach_system2=self_coach_system2,
     )
 
     per_game: list[dict[str, Any]] = []
