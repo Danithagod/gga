@@ -151,23 +151,54 @@ def main() -> None:
     )
     FastVisionModel.for_training(model)
 
-    # Use UnslothVisionDataCollator with built-in assistant-only masking (`train_on_responses_only`) when supported!
-    collator_kwargs = {}
+    # Wrap UnslothVisionDataCollator with a version-proof assistant-only label masker so 100% of
+    # gradient signal trains on the teacher's action JSON (zero loss wasted on prompt/image tokens).
+    base_collator = UnslothVisionDataCollator(model, tokenizer)
     responses_only_active = False
+
+    class _AssistantOnlyVisionCollator:
+        def __init__(self, inner, tok, response_marker: str = "<|im_start|>assistant\n") -> None:
+            self.inner = inner
+            # Support both plain tokenizer and VLM Processor (which holds `.tokenizer`)
+            t = getattr(tok, "tokenizer", tok)
+            self.marker_ids = list(t.encode(response_marker, add_special_tokens=False))
+            self.masked_rows = 0
+            self.total_rows = 0
+
+        def __call__(self, examples):
+            batch = self.inner(examples)
+            labels = batch.get("labels")
+            input_ids = batch.get("input_ids")
+            if labels is not None and input_ids is not None and self.marker_ids:
+                m = self.marker_ids
+                mlen = len(m)
+                for row_i in range(labels.size(0)):
+                    self.total_rows += 1
+                    seq = input_ids[row_i].tolist()
+                    pos = -1
+                    for j in range(len(seq) - mlen, -1, -1):
+                        if seq[j : j + mlen] == m:
+                            pos = j + mlen
+                            break
+                    if pos > 0:
+                        labels[row_i, :pos] = -100
+                        self.masked_rows += 1
+            return batch
+
     if responses_only:
-        import inspect
-
-        sig = inspect.signature(UnslothVisionDataCollator.__init__)
-        if "train_on_responses_only" in sig.parameters:
-            collator_kwargs["train_on_responses_only"] = True
-            if "instruction_part" in sig.parameters:
-                collator_kwargs["instruction_part"] = "<|im_start|>user\n"
-            if "response_part" in sig.parameters:
-                collator_kwargs["response_part"] = "<|im_start|>assistant\n"
+        wrapped = _AssistantOnlyVisionCollator(base_collator, tokenizer)
+        if wrapped.marker_ids:
+            data_collator = wrapped
             responses_only_active = True
-
-    data_collator = UnslothVisionDataCollator(model, tokenizer, **collator_kwargs)
-    print(f"[colab_train] UnslothVisionDataCollator responses_only_active={responses_only_active}", flush=True)
+        else:
+            data_collator = base_collator
+    else:
+        data_collator = base_collator
+    print(
+        f"[colab_train] UnslothVisionDataCollator responses_only_active={responses_only_active} "
+        f"(marker_ids={getattr(data_collator, 'marker_ids', [])})",
+        flush=True,
+    )
 
     bsz = 4 if vram_gb >= 38 else 2
     grad_acc = 4
