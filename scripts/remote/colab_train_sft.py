@@ -169,17 +169,20 @@ def main() -> None:
     data_collator = UnslothVisionDataCollator(model, tokenizer, **collator_kwargs)
     print(f"[colab_train] UnslothVisionDataCollator responses_only_active={responses_only_active}", flush=True)
 
+    bsz = 4 if vram_gb >= 38 else 2
+    grad_acc = 4
+    est_total_steps = max(1, (len(rows) // max(1, bsz * grad_acc)) * num_epochs)
     sft_kwargs = dict(
-        per_device_train_batch_size=4 if vram_gb >= 38 else 2,
-        gradient_accumulation_steps=4,
-        warmup_steps=6,
+        per_device_train_batch_size=bsz,
+        gradient_accumulation_steps=grad_acc,
+        warmup_steps=max(6, est_total_steps // 20),
         num_train_epochs=num_epochs,
         learning_rate=lr,
         weight_decay=0.01,
         lr_scheduler_type="cosine",
         bf16=torch.cuda.is_bf16_supported(),
         fp16=not torch.cuda.is_bf16_supported(),
-        logging_steps=5,
+        logging_steps=10,
         output_dir=output_dir,
         save_strategy="epoch",
         remove_unused_columns=False,
@@ -189,8 +192,8 @@ def main() -> None:
     )
     if val_rows:
         sft_kwargs["eval_strategy"] = "steps"
-        sft_kwargs["eval_steps"] = 20
-        sft_kwargs["per_device_eval_batch_size"] = 2
+        sft_kwargs["eval_steps"] = max(25, est_total_steps // 5)
+        sft_kwargs["per_device_eval_batch_size"] = bsz
 
     trainer = SFTTrainer(
         model=model,
