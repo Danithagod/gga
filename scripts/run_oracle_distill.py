@@ -507,6 +507,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--teacher-api-key", default=None)
     parser.add_argument("--teacher-api-key-env", default=None, help="Env/HKCU variable holding the teacher API key.")
     parser.add_argument("--vultr-deepseek", action="store_true", help="Use Vultr Inference `deepseek-v4.1-flash-1214` (reads VULTR_INFERENCE_API_KEY).")
+    parser.add_argument("--adaption-glm", action="store_true", help="Use Adaption Labs `glm-5.3-flash` multimodal teacher (reads ADAPTION_API_KEY).")
+    parser.add_argument("--adaption-model", default=None, help="Use any Adaption Labs multimodal model (e.g. `glm-5.3-flash`, `qwen3.5-397b`, `qwen4-35b-a3b`).")
     parser.add_argument("--teacher-reasoning", default="off", choices=["off", "low", "medium", "high"])
     parser.add_argument("--teacher-timeout", type=float, default=30.0)
     parser.add_argument("--mock", action="store_true", help="Run with local CPU mock teacher for pipeline verification.")
@@ -530,9 +532,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.teacher_model == "Qwen/Qwen4-35B-A3B-FP8":
             args.teacher_model = "deepseek-v4.1-flash-1214"
         args.teacher_api_key_env = args.teacher_api_key_env or "VULTR_INFERENCE_API_KEY"
+    elif args.adaption_glm or args.adaption_model:
+        args.teacher_url = "https://api.prod.adaptionlabs.ai/api/v1"
+        args.teacher_model = args.adaption_model or "glm-5.3-flash"
+        args.teacher_api_key_env = args.teacher_api_key_env or "ADAPTION_API_KEY"
 
     if not args.mock and not args.teacher_url:
-        parser.error("Provide --teacher-url, --vultr-deepseek, or --mock for dry-run verification.")
+        parser.error("Provide --teacher-url, --vultr-deepseek, --adaption-glm, or --mock for dry-run verification.")
 
     resolved_key = args.teacher_api_key
     if not resolved_key and args.teacher_api_key_env:
