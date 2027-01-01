@@ -36,6 +36,12 @@ DEFAULT_PROJECT = "project-8bcab535-f082-4670-91e"
 DEFAULT_ZONE = "us-central1-a"
 DEFAULT_INSTANCE = "gga-spot-l4"
 DEFAULT_VENV_PY = "/content/venv/bin/python"
+DEFAULT_GCS_BUCKET = "gs://gga-checkpoints-project-8bcab535-f082-4670-91e"
+DEFAULT_VM_SCOPES = (
+    "https://www.googleapis.com/auth/devstorage.read_write,"
+    "https://www.googleapis.com/auth/logging.write,"
+    "https://www.googleapis.com/auth/monitoring.write"
+)
 
 
 def resolve_gcloud_bin() -> str:
@@ -379,12 +385,222 @@ def delete_spot_vm(
     )
 
 
+def create_spot_vm(
+    *,
+    instance: str = DEFAULT_INSTANCE,
+    zone: str = DEFAULT_ZONE,
+    project: str = DEFAULT_PROJECT,
+    machine_type: str = "g2-standard-8",
+    image_family: str = "common-cu128-ubuntu-2404-nvidia-570",
+    image_project: str = "deeplearning-platform-release",
+    boot_disk_size: str = "150GB",
+    scopes: str = DEFAULT_VM_SCOPES,
+) -> None:
+    """Create a private (`--no-address`) IAP-compliant Spot GPU VM with `storage-rw` scope."""
+    print(
+        f"[gcp_pilot] Creating private Spot VM `{instance}` ({machine_type}, {zone}) with storage-rw scope...",
+        flush=True,
+    )
+    _run_cmd(
+        [
+            "gcloud",
+            "compute",
+            "instances",
+            "create",
+            instance,
+            f"--project={project}",
+            f"--zone={zone}",
+            f"--machine-type={machine_type}",
+            "--provisioning-model=SPOT",
+            "--instance-termination-action=STOP",
+            "--maintenance-policy=TERMINATE",
+            "--no-address",
+            f"--scopes={scopes}",
+            f"--image-family={image_family}",
+            f"--image-project={image_project}",
+            f"--boot-disk-size={boot_disk_size}",
+            "--boot-disk-type=pd-balanced",
+            "--metadata=install-nvidia-driver=True",
+            "--quiet",
+        ],
+        stream=True,
+        check=True,
+    )
+
+
+def get_vm_scopes(
+    *,
+    instance: str = DEFAULT_INSTANCE,
+    zone: str = DEFAULT_ZONE,
+    project: str = DEFAULT_PROJECT,
+) -> list[str]:
+    _, out = _run_cmd(
+        [
+            "gcloud",
+            "compute",
+            "instances",
+            "describe",
+            instance,
+            f"--project={project}",
+            f"--zone={zone}",
+            "--format=json(serviceAccounts)",
+        ],
+        stream=False,
+        check=True,
+    )
+    data = json.loads(out or "{}")
+    scopes: list[str] = []
+    for sa in data.get("serviceAccounts", []) or []:
+        scopes.extend(sa.get("scopes", []) or [])
+    return scopes
+
+
+def has_storage_write_scope(scopes: list[str]) -> bool:
+    write_scopes = {
+        "https://www.googleapis.com/auth/devstorage.read_write",
+        "https://www.googleapis.com/auth/devstorage.full_control",
+        "https://www.googleapis.com/auth/cloud-platform",
+    }
+    return any(s in write_scopes for s in scopes)
+
+
+def gcs_push_from_vm(
+    remote_path: str,
+    gcs_uri: str,
+    *,
+    instance: str = DEFAULT_INSTANCE,
+    zone: str = DEFAULT_ZONE,
+    project: str = DEFAULT_PROJECT,
+) -> None:
+    """Push a file or directory directly from the VM to GCS over free internal GCP networking."""
+    gcs_target = gcs_uri.rstrip("/")
+    print(f"[gcp_pilot] VM->GCS internal sync: {instance}:{remote_path} -> {gcs_target}", flush=True)
+    script = (
+        "set -e\n"
+        f"if [ -d '{remote_path}' ]; then\n"
+        f"  gcloud storage rsync -r '{remote_path}' '{gcs_target}' --quiet\n"
+        f"elif [ -f '{remote_path}' ]; then\n"
+        f"  gcloud storage cp '{remote_path}' '{gcs_target}' --quiet\n"
+        "else\n"
+        f"  echo 'MISSING_REMOTE_PATH: {remote_path}' >&2; exit 2\n"
+        "fi\n"
+    )
+    ssh_bash(script, instance=instance, zone=zone, project=project, stream=True, check=True)
+
+
+def gcs_pull_to_vm(
+    gcs_uri: str,
+    remote_path: str,
+    *,
+    instance: str = DEFAULT_INSTANCE,
+    zone: str = DEFAULT_ZONE,
+    project: str = DEFAULT_PROJECT,
+) -> None:
+    """Pull a dataset or merged_16bit checkpoint directly from GCS onto the VM (zero home bandwidth)."""
+    ensure_instance_running(instance=instance, zone=zone, project=project)
+    gcs_src = gcs_uri.rstrip("/")
+    print(f"[gcp_pilot] GCS->VM internal pull: {gcs_src} -> {instance}:{remote_path}", flush=True)
+    script = (
+        "set -e\n"
+        f"mkdir -p '{remote_path}'\n"
+        f"gcloud storage rsync -r '{gcs_src}' '{remote_path}' --quiet\n"
+    )
+    ssh_bash(script, instance=instance, zone=zone, project=project, stream=True, check=True)
+
+
+def gcs_upload_local(local_path: Path, gcs_uri: str) -> None:
+    """Upload a local file (e.g., eval report, ledger, adapter.zip) to GCS."""
+    print(f"[gcp_pilot] Local->GCS upload: {local_path} -> {gcs_uri}", flush=True)
+    _run_cmd(
+        ["gcloud", "storage", "cp", str(local_path), gcs_uri, "--quiet"],
+        stream=True,
+        check=True,
+    )
+
+
+def archive_vm_artifacts_to_gcs(
+    pairs: list[tuple[str, str]],
+    *,
+    instance: str = DEFAULT_INSTANCE,
+    zone: str = DEFAULT_ZONE,
+    project: str = DEFAULT_PROJECT,
+    downgrade_to_cpu: bool = True,
+    cpu_machine_type: str = "e2-standard-4",
+) -> None:
+    """Ensure the VM has `storage-rw` scope and sync `(remote_path, gcs_uri)` directly to GCS.
+
+    If the running VM was created with `devstorage.read_only`, this cleanly stops the VM,
+    optionally switches it to a cheap CPU machine (`e2-standard-4` — zero Spot GPU contention,
+    ~$0.001 for 2 minutes while keeping the exact 150 GB boot disk), upgrades the instance's
+    OAuth scope to `devstorage.read_write`, restarts it, and runs internal GCP->GCS rsync.
+    """
+    scopes = get_vm_scopes(instance=instance, zone=zone, project=project)
+    if not has_storage_write_scope(scopes):
+        print(
+            f"[gcp_pilot] VM `{instance}` lacks storage-rw scope; stopping to attach storage-rw"
+            + (f" and switch to {cpu_machine_type}..." if downgrade_to_cpu else "..."),
+            flush=True,
+        )
+        _run_cmd(
+            [
+                "gcloud",
+                "compute",
+                "instances",
+                "stop",
+                instance,
+                f"--project={project}",
+                f"--zone={zone}",
+                "--quiet",
+            ],
+            stream=True,
+            check=True,
+        )
+        if downgrade_to_cpu:
+            _run_cmd(
+                [
+                    "gcloud",
+                    "compute",
+                    "instances",
+                    "set-machine-type",
+                    instance,
+                    f"--machine-type={cpu_machine_type}",
+                    f"--project={project}",
+                    f"--zone={zone}",
+                    "--quiet",
+                ],
+                stream=True,
+                check=True,
+            )
+        _run_cmd(
+            [
+                "gcloud",
+                "compute",
+                "instances",
+                "set-service-account",
+                instance,
+                f"--scopes={DEFAULT_VM_SCOPES}",
+                f"--project={project}",
+                f"--zone={zone}",
+                "--quiet",
+            ],
+            stream=True,
+            check=True,
+        )
+    ensure_instance_running(instance=instance, zone=zone, project=project)
+    for remote_path, gcs_uri in pairs:
+        gcs_push_from_vm(remote_path, gcs_uri, instance=instance, zone=zone, project=project)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Autonomous GCP Spot GPU Pilot over IAP SSH.")
     parser.add_argument("--project", default=DEFAULT_PROJECT)
     parser.add_argument("--zone", default=DEFAULT_ZONE)
     parser.add_argument("--instance", default=DEFAULT_INSTANCE)
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_up = sub.add_parser("up", help="Create a private IAP-compliant Spot GPU VM with storage-rw.")
+    p_up.add_argument("--machine-type", default="g2-standard-8")
+    p_up.add_argument("--boot-disk-size", default="150GB")
 
     p_serve = sub.add_parser("serve")
     p_serve.add_argument("--model", required=True)
@@ -411,10 +627,32 @@ def main(argv: list[str] | None = None) -> int:
     p_cycle.add_argument("--ticks", type=int, default=25)
     p_cycle.add_argument("--baseline-report", default=str(DEFAULT_BASELINE_REPORT))
     p_cycle.add_argument("--save-report", default=None)
+    p_cycle.add_argument("--gcs-bucket", default="", help="Optional gs:// bucket to sync merged_16bit after training.")
+
+    p_push = sub.add_parser("gcs-push", help="Push a VM file/dir directly to GCS over internal GCP network.")
+    p_push.add_argument("--remote-path", required=True)
+    p_push.add_argument("--gcs-uri", required=True)
+
+    p_pull = sub.add_parser("gcs-pull", help="Pull a GCS prefix directly onto the VM.")
+    p_pull.add_argument("--gcs-uri", required=True)
+    p_pull.add_argument("--remote-path", required=True)
+
+    p_arch = sub.add_parser("archive-to-gcs", help="Archive one or more VM paths to GCS (auto-upgrades scope).")
+    p_arch.add_argument("--pair", action="append", required=True, help="REMOTE_PATH=gs://bucket/prefix")
+    p_arch.add_argument("--keep-gpu", action="store_true", help="Keep GPU machine type instead of downgrading to e2-standard-4.")
 
     sub.add_parser("down", help="Delete the GCP Spot VM cleanly so zero charges continue.")
 
     args = parser.parse_args(argv)
+    if args.cmd == "up":
+        create_spot_vm(
+            instance=args.instance,
+            zone=args.zone,
+            project=args.project,
+            machine_type=args.machine_type,
+            boot_disk_size=args.boot_disk_size,
+        )
+        return 0
     if args.cmd == "serve":
         serve_model_gcp(
             model=args.model,
@@ -452,6 +690,15 @@ def main(argv: list[str] | None = None) -> int:
             zone=args.zone,
             project=args.project,
         )
+        if args.gcs_bucket:
+            bucket = args.gcs_bucket.rstrip("/")
+            gcs_push_from_vm(
+                str(metrics["merged_dir"]),
+                f"{bucket}/models/{args.run_name}/merged_16bit",
+                instance=args.instance,
+                zone=args.zone,
+                project=args.project,
+            )
         serve_model_gcp(
             model=str(metrics["merged_dir"]),
             instance=args.instance,
@@ -467,6 +714,39 @@ def main(argv: list[str] | None = None) -> int:
             sp = Path(args.save_report)
             sp.parent.mkdir(parents=True, exist_ok=True)
             sp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+        return 0
+    if args.cmd == "gcs-push":
+        gcs_push_from_vm(
+            args.remote_path,
+            args.gcs_uri,
+            instance=args.instance,
+            zone=args.zone,
+            project=args.project,
+        )
+        return 0
+    if args.cmd == "gcs-pull":
+        gcs_pull_to_vm(
+            args.gcs_uri,
+            args.remote_path,
+            instance=args.instance,
+            zone=args.zone,
+            project=args.project,
+        )
+        return 0
+    if args.cmd == "archive-to-gcs":
+        pairs: list[tuple[str, str]] = []
+        for raw in args.pair:
+            if "=" not in raw:
+                raise ValueError(f"Expected REMOTE_PATH=gs://... pair, got {raw!r}")
+            rpath, guri = raw.split("=", 1)
+            pairs.append((rpath.strip(), guri.strip()))
+        archive_vm_artifacts_to_gcs(
+            pairs,
+            instance=args.instance,
+            zone=args.zone,
+            project=args.project,
+            downgrade_to_cpu=not args.keep_gpu,
+        )
         return 0
     if args.cmd == "down":
         delete_spot_vm(instance=args.instance, zone=args.zone, project=args.project)
