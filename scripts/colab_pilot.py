@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -40,8 +41,12 @@ DEFAULT_SCORED_EVAL_GAMES: tuple[str, ...] = (
     "eval_platformer",
     "eval_spike-sprint",
     "eval_html-dungeon-crawl",
+    "eval_rogue-demo",
     "eval_ornith15-galaga",
     "eval_tower-defense",
+    "eval_opensource-rts-game",
+    "eval_sparkwell",
+    "eval_hearthstead",
 )
 
 
@@ -67,6 +72,21 @@ def parse_colab_usage(text: str) -> dict[str, Any]:
     }
 
 
+def resolve_colab_bin() -> str:
+    """Resolve `colab` CLI executable even when `~/.local/bin` is absent from PATH."""
+    found = shutil.which("colab")
+    if found:
+        return found
+    for cand in (
+        Path.home() / ".local" / "bin" / "colab.EXE",
+        Path.home() / ".local" / "bin" / "colab.exe",
+        Path.home() / ".local" / "bin" / "colab",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return "colab"
+
+
 def _run_cli(
     args: list[str],
     *,
@@ -74,8 +94,11 @@ def _run_cli(
     check: bool = True,
 ) -> tuple[int, str]:
     """Execute a `colab` CLI command, streaming output live while capturing full text."""
+    resolved_args = list(args)
+    if resolved_args and resolved_args[0] == "colab":
+        resolved_args[0] = resolve_colab_bin()
     proc = subprocess.Popen(
-        args,
+        resolved_args,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
