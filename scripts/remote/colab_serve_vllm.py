@@ -134,7 +134,13 @@ def main() -> None:
     print(f"[colab_serve] GPU={gpu_name} ({vram_gb} GB) | Starting: {' '.join(cmd)}", flush=True)
     log_path = f"/content/vllm_{port}.log"
     vllm_log = open(log_path, "w", encoding="utf-8")
-    vllm_proc = subprocess.Popen(cmd, stdout=vllm_log, stderr=subprocess.STDOUT, start_new_session=True)
+    vllm_proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=vllm_log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
 
     headers = {"Authorization": f"Bearer {api_key}"}
     deadline = time.time() + 600
@@ -166,6 +172,7 @@ def main() -> None:
     cf_log = open(cf_log_path, "w", encoding="utf-8")
     cf_proc = subprocess.Popen(
         ["/usr/local/bin/cloudflared", "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"],
+        stdin=subprocess.DEVNULL,
         stdout=cf_log,
         stderr=subprocess.STDOUT,
         start_new_session=True,
