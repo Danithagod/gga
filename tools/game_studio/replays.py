@@ -50,10 +50,18 @@ def _safe_segment(value: str, label: str = "id") -> str:
 
 @lru_cache(maxsize=1)
 def find_ffmpeg() -> str | None:
-    """Locate system `ffmpeg` or fall back to Playwright's bundled binary."""
+    """Locate full system `ffmpeg`, `imageio_ffmpeg` bundled H.264 binary, or Playwright fallback."""
     found = shutil.which("ffmpeg")
     if found:
         return found
+    try:
+        import imageio_ffmpeg  # type: ignore[import-not-found]
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and os.path.isfile(bundled):
+            return bundled
+    except Exception:
+        pass
     patterns = [
         os.path.expanduser("~/AppData/Local/ms-playwright/**/ffmpeg*.exe"),
         os.path.expanduser("~/.cache/ms-playwright/**/ffmpeg"),
