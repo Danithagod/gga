@@ -524,7 +524,7 @@ def archive_vm_artifacts_to_gcs(
     instance: str = DEFAULT_INSTANCE,
     zone: str = DEFAULT_ZONE,
     project: str = DEFAULT_PROJECT,
-    downgrade_to_cpu: bool = True,
+    downgrade_to_cpu: bool = False,
     cpu_machine_type: str = "e2-standard-4",
 ) -> None:
     """Ensure the VM has `storage-rw` scope and sync `(remote_path, gcs_uri)` directly to GCS.
@@ -658,7 +658,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_arch = sub.add_parser("archive-to-gcs", help="Archive one or more VM paths to GCS (auto-upgrades scope).")
     p_arch.add_argument("--pair", action="append", required=True, help="REMOTE_PATH=gs://bucket/prefix")
-    p_arch.add_argument("--keep-gpu", action="store_true", help="Keep GPU machine type instead of downgrading to e2-standard-4.")
+    p_arch.add_argument("--keep-gpu", action="store_true", help="Keep GPU machine type (default; retained for compatibility).")
+    p_arch.add_argument("--downgrade-to-cpu", action="store_true", help="Switch non-G2 VMs to e2-standard-4 before archiving.")
 
     sub.add_parser("down", help="Delete the GCP Spot VM cleanly so zero charges continue.")
 
@@ -798,7 +799,7 @@ def main(argv: list[str] | None = None) -> int:
             instance=args.instance,
             zone=args.zone,
             project=args.project,
-            downgrade_to_cpu=not args.keep_gpu,
+            downgrade_to_cpu=bool(args.downgrade_to_cpu and not args.keep_gpu),
         )
         return 0
     if args.cmd == "down":
