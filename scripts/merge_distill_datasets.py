@@ -94,16 +94,47 @@ def merge_unsloth_datasets(
     output_dir.mkdir(parents=True, exist_ok=True)
     train_path = output_dir / f"{prefix}_train.jsonl"
     val_path = output_dir / f"{prefix}_val.jsonl"
+    adaption_train_path = output_dir / f"{prefix}_adaption_train.jsonl"
     train_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in train_rows) + ("\n" if train_rows else ""), encoding="utf-8")
     val_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in val_rows) + ("\n" if val_rows else ""), encoding="utf-8")
+
+    # Also write Adaption AutoScientist multimodal JSONL (`{prompt, completion, image}`)
+    adaption_lines: list[str] = []
+    for r in train_rows:
+        msgs = r["messages"]
+        sys_t = str((msgs[0].get("content") or [{}])[0].get("text") or "").strip()
+        user_parts = msgs[1].get("content") or []
+        user_t = ""
+        img_url = ""
+        for part in user_parts:
+            if part.get("type") == "text" and not user_t:
+                user_t = str(part.get("text") or "")
+            elif part.get("type") == "image_url" and not img_url:
+                img_url = str((part.get("image_url") or {}).get("url") or "")
+        asst_t = str((msgs[2].get("content") or [{}])[0].get("text") or "")
+        if user_t and asst_t and img_url:
+            adaption_lines.append(
+                json.dumps(
+                    {
+                        "prompt": f"{sys_t}\n\n{user_t}" if sys_t else user_t,
+                        "completion": asst_t,
+                        "image": img_url,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+    adaption_train_path.write_text("\n".join(adaption_lines) + ("\n" if adaption_lines else ""), encoding="utf-8")
 
     summary = {
         "train_path": str(train_path),
         "val_path": str(val_path),
+        "adaption_train_path": str(adaption_train_path),
         "train_rows": len(train_rows),
         "val_rows": len(val_rows),
+        "adaption_train_rows": len(adaption_lines),
         "train_mb": round(train_path.stat().st_size / 1e6, 2),
         "val_mb": round(val_path.stat().st_size / 1e6, 2),
+        "adaption_train_mb": round(adaption_train_path.stat().st_size / 1e6, 2),
         "train_games": len(train_gids),
         "val_games": len(val_gids),
         "total_games": len(all_gids),
