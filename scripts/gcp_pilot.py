@@ -204,6 +204,7 @@ def serve_model_gcp(
     mem_util: str = "",
     endpoint_file: Path = DEFAULT_ENDPOINT_FILE,
 ) -> dict[str, Any]:
+    ensure_instance_running(instance=instance, zone=zone, project=project)
     env: dict[str, str] = {
         "GGA_SERVE_MODEL": model,
         "GGA_SERVE_PORT": str(port),
@@ -234,6 +235,60 @@ def serve_model_gcp(
     return meta
 
 
+def ensure_instance_running(
+    *,
+    instance: str = DEFAULT_INSTANCE,
+    zone: str = DEFAULT_ZONE,
+    project: str = DEFAULT_PROJECT,
+) -> None:
+    """Start the Spot VM if it is TERMINATED/STOPPED and wait until SSH responds."""
+    _, status_out = _run_cmd(
+        [
+            "gcloud",
+            "compute",
+            "instances",
+            "describe",
+            instance,
+            f"--project={project}",
+            f"--zone={zone}",
+            "--format=value(status)",
+        ],
+        stream=False,
+        check=False,
+    )
+    status = status_out.strip().upper()
+    if status != "RUNNING":
+        print(f"[gcp_pilot] Instance `{instance}` status={status or 'UNKNOWN'}; starting...", flush=True)
+        for attempt in range(1, 8):
+            rc, _ = _run_cmd(
+                [
+                    "gcloud",
+                    "compute",
+                    "instances",
+                    "start",
+                    instance,
+                    f"--project={project}",
+                    f"--zone={zone}",
+                    "--quiet",
+                ],
+                stream=True,
+                check=False,
+            )
+            if rc == 0:
+                break
+            print(f"[gcp_pilot] Spot start retry {attempt}/7 in 30s...", flush=True)
+            time.sleep(30.0)
+        else:
+            raise RuntimeError(f"Could not restart Spot VM `{instance}` after 7 attempts.")
+    # Wait for SSH readiness
+    for _ in range(12):
+        rc, _ = ssh_bash("echo SSH_OK", instance=instance, zone=zone, project=project, stream=False, check=False)
+        if rc == 0:
+            return
+        time.sleep(5.0)
+    raise RuntimeError(f"SSH did not become ready on `{instance}`")
+
+
 def train_sft_gcp(
     *,
     train_jsonl: Path,
@@ -251,6 +306,7 @@ def train_sft_gcp(
     project: str = DEFAULT_PROJECT,
     checkpoints_dir: Path = DEFAULT_CHECKPOINTS_DIR,
 ) -> dict[str, Any]:
+    ensure_instance_running(instance=instance, zone=zone, project=project)
     remote_train = f"/content/datasets/{train_jsonl.name}"
     scp_to_remote(train_jsonl, remote_train, instance=instance, zone=zone, project=project)
     remote_val = ""
@@ -269,15 +325,27 @@ def train_sft_gcp(
         "GGA_LORA_DROPOUT": str(lora_dropout),
         "GGA_FINETUNE_VISION": "1" if finetune_vision else "0",
         "GGA_RESPONSES_ONLY": "1" if responses_only else "0",
+        "GGA_SAVE_STEPS": "100",
     }
-    print(f"[gcp_pilot] Starting remote Unsloth BF16 LoRA SFT `{run_name}` on {instance}...", flush=True)
-    metrics = exec_remote_py(
-        REMOTE_SCRIPTS_DIR / "colab_train_sft.py",
-        env=env,
-        instance=instance,
-        zone=zone,
-        project=project,
-    )
+    metrics: dict[str, Any] | None = None
+    for attempt in range(1, 5):
+        print(f"[gcp_pilot] Starting/resuming remote Unsloth BF16 LoRA SFT `{run_name}` on {instance} (attempt {attempt}/4)...", flush=True)
+        try:
+            metrics = exec_remote_py(
+                REMOTE_SCRIPTS_DIR / "colab_train_sft.py",
+                env=env,
+                instance=instance,
+                zone=zone,
+                project=project,
+            )
+            break
+        except RuntimeError as exc:
+            print(f"[gcp_pilot] Training interrupted (likely Spot preemption): {str(exc)[-250:]}", flush=True)
+            if attempt >= 4:
+                raise
+            time.sleep(15.0)
+            ensure_instance_running(instance=instance, zone=zone, project=project)
+    assert metrics is not None
     local_run_dir = checkpoints_dir / run_name
     local_run_dir.mkdir(parents=True, exist_ok=True)
     if metrics.get("adapter_zip"):

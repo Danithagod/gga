@@ -203,6 +203,7 @@ def main() -> None:
     bsz = 4 if vram_gb >= 38 else 2
     grad_acc = 4
     est_total_steps = max(1, (len(rows) // max(1, bsz * grad_acc)) * num_epochs)
+    save_every = int(os.environ.get("GGA_SAVE_STEPS", "100"))
     sft_kwargs = dict(
         per_device_train_batch_size=bsz,
         gradient_accumulation_steps=grad_acc,
@@ -215,7 +216,9 @@ def main() -> None:
         fp16=not torch.cuda.is_bf16_supported(),
         logging_steps=10,
         output_dir=output_dir,
-        save_strategy="epoch",
+        save_strategy="steps" if save_every > 0 else "epoch",
+        save_steps=save_every if save_every > 0 else 500,
+        save_total_limit=2,
         remove_unused_columns=False,
         dataset_text_field="",
         dataset_kwargs={"skip_prepare_dataset": True},
@@ -235,7 +238,20 @@ def main() -> None:
         args=SFTConfig(**sft_kwargs),
     )
 
-    train_res = trainer.train()
+    # Auto-resume from latest step checkpoint if a Spot VM was preempted mid-run
+    resume_ckpt = None
+    if os.path.isdir(output_dir):
+        ckpts = [
+            os.path.join(output_dir, d)
+            for d in os.listdir(output_dir)
+            if d.startswith("checkpoint-") and os.path.isdir(os.path.join(output_dir, d))
+        ]
+        if ckpts:
+            ckpts.sort(key=lambda p: int(os.path.basename(p).split("-")[-1]) if os.path.basename(p).split("-")[-1].isdigit() else 0)
+            resume_ckpt = ckpts[-1]
+            print(f"[colab_train] Resuming from Spot checkpoint: {resume_ckpt}", flush=True)
+
+    train_res = trainer.train(resume_from_checkpoint=resume_ckpt)
 
     adapter_dir = f"{output_dir}/adapter"
     merged_dir = f"{output_dir}/merged_16bit"
