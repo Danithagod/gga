@@ -114,7 +114,16 @@ def main() -> None:
         cmd.extend(["--dtype", "bfloat16"])
     if "Qwen4-" in model:
         cmd.extend(["--moe-backend", "triton"])
-    if model.startswith(("Qwen/Qwen3.5-", "Qwen/Qwen4-")):
+    enable_mtp = model.startswith(("Qwen/Qwen3.5-", "Qwen/Qwen4-"))
+    if not enable_mtp and os.path.isdir(model):
+        idx_file = os.path.join(model, "model.safetensors.index.json")
+        if os.path.isfile(idx_file):
+            try:
+                if "mtp." in open(idx_file, encoding="utf-8", errors="ignore").read():
+                    enable_mtp = True
+            except Exception:
+                pass
+    if enable_mtp:
         cmd.extend(
             [
                 "--speculative-config",

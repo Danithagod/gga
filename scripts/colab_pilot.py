@@ -327,10 +327,13 @@ def eval_served_model(
     wanted = list(games or DEFAULT_SCORED_EVAL_GAMES)
 
     base_by_gid: dict[str, float] = {}
-    if baseline_report.is_file():
+    if baseline_report is not None and baseline_report.is_file():
         br = json.loads(baseline_report.read_text(encoding="utf-8"))
         for pair in br.get("pairs") or []:
             base_by_gid[str(pair["game_id"])] = float(pair["arm_a"]["norm_score"])
+        for row in br.get("per_game") or []:
+            if "game_id" in row and "cand_norm" in row:
+                base_by_gid[str(row["game_id"])] = float(row["cand_norm"])
 
     arm = ArmConfig(
         name=label,
@@ -473,8 +476,11 @@ def main(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--games", nargs="*", default=None)
     p_eval.add_argument("--ticks", type=int, default=25)
     p_eval.add_argument("--clock-mode", default="realtime_20fps")
+    p_eval.add_argument("--seed", type=int, default=42)
     p_eval.add_argument("--tier0", action="store_true")
     p_eval.add_argument("--no-video", action="store_true")
+    p_eval.add_argument("--baseline-report", default=str(DEFAULT_BASELINE_REPORT))
+    p_eval.add_argument("--save-report", default=None, help="Optional JSON path to save full eval record (e.g. as new baseline).")
 
     p_cycle = sub.add_parser("cycle", help="Full unattended loop: train -> serve merged_16bit -> sealed eval + 90% CI.")
     p_cycle.add_argument("--session", default="gga_gpu")
@@ -484,8 +490,12 @@ def main(argv: list[str] | None = None) -> int:
     p_cycle.add_argument("--run-name", required=True)
     p_cycle.add_argument("--lr", type=float, default=3e-5)
     p_cycle.add_argument("--epochs", type=int, default=2)
+    p_cycle.add_argument("--lora-rank", type=int, default=16)
     p_cycle.add_argument("--vision-layers", action="store_true")
     p_cycle.add_argument("--ticks", type=int, default=25)
+    p_cycle.add_argument("--tier0", action="store_true")
+    p_cycle.add_argument("--baseline-report", default=str(DEFAULT_BASELINE_REPORT))
+    p_cycle.add_argument("--save-report", default=None)
     p_cycle.add_argument("--min-balance", type=float, default=50.0)
 
     p_down = sub.add_parser("down", help="Stop vLLM and release the Colab VM (`colab stop`).")
@@ -545,14 +555,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "eval":
-        eval_served_model(
+        rec = eval_served_model(
             label=args.label,
             games=args.games,
             ticks=args.ticks,
             clock_mode=args.clock_mode,
+            seed=args.seed,
             enable_tier0=args.tier0,
             record_video=not args.no_video,
+            baseline_report=Path(args.baseline_report),
         )
+        if args.save_report:
+            sp = Path(args.save_report)
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+            print(f"[colab_pilot] Eval report saved -> {sp}", flush=True)
         return 0
 
     if args.cmd == "cycle":
@@ -564,11 +581,22 @@ def main(argv: list[str] | None = None) -> int:
             run_name=args.run_name,
             lr=args.lr,
             epochs=args.epochs,
+            lora_rank=args.lora_rank,
             finetune_vision=args.vision_layers,
             min_balance_cu=args.min_balance,
         )
         serve_model(session=args.session, model=str(metrics["merged_dir"]))
-        eval_served_model(label=args.run_name, ticks=args.ticks)
+        rec = eval_served_model(
+            label=args.run_name,
+            ticks=args.ticks,
+            enable_tier0=args.tier0,
+            baseline_report=Path(args.baseline_report),
+        )
+        if args.save_report:
+            sp = Path(args.save_report)
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+            print(f"[colab_pilot] Eval report saved -> {sp}", flush=True)
         return 0
 
     if args.cmd == "down":
