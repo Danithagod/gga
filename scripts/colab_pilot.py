@@ -241,6 +241,76 @@ def stop_remote_vllm(*, session: str = "gga_gpu") -> dict[str, Any]:
     return colab_exec_file(session, REMOTE_SCRIPTS_DIR / "colab_stop_vllm.py", timeout=60.0)
 
 
+def upload_file_reliable(
+    session: str,
+    local_path: Path,
+    remote_path: str,
+    *,
+    chunk_mb: int = 18,
+) -> None:
+    """Upload a local file to Colab, automatically chunking files >20 MB to avoid HTTP write timeouts."""
+    size_bytes = local_path.stat().st_size
+    check_code = (
+        f"import os; p={remote_path!r}; os.makedirs(os.path.dirname(p) or '/content', exist_ok=True); "
+        f"print('ALREADY_OK' if (os.path.isfile(p) and os.path.getsize(p)=={size_bytes}) else 'NEED_UPLOAD')"
+    )
+    rc_chk, out_chk = _run_cli(["colab", "exec", "-s", session, "-c", check_code, "--timeout", "30"], stream=False, check=False)
+    if rc_chk == 0 and "ALREADY_OK" in out_chk:
+        print(f"[colab_pilot] Reusing cached remote file {remote_path} ({size_bytes / 1e6:.1f} MB)", flush=True)
+        return
+    chunk_bytes = max(1, int(chunk_mb)) * 1024 * 1024
+    if size_bytes <= chunk_bytes:
+        _run_cli(["colab", "upload", "-s", session, str(local_path), remote_path], stream=True, check=True)
+        return
+
+    import tempfile
+
+    n_chunks = (size_bytes + chunk_bytes - 1) // chunk_bytes
+    print(
+        f"[colab_pilot] Chunked upload ({size_bytes / 1e6:.1f} MB -> {n_chunks} x {chunk_mb} MB) -> {remote_path}",
+        flush=True,
+    )
+    remote_parts: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="gga_up_") as tmp:
+        tmp_dir = Path(tmp)
+        with local_path.open("rb") as src:
+            for idx in range(n_chunks):
+                data = src.read(chunk_bytes)
+                if not data:
+                    break
+                part_name = f"{local_path.stem}.part{idx:03d}"
+                local_part = tmp_dir / part_name
+                local_part.write_bytes(data)
+                remote_part = f"/tmp/{part_name}"
+                for attempt in range(3):
+                    rc, out = _run_cli(
+                        ["colab", "upload", "-s", session, str(local_part), remote_part],
+                        stream=(attempt == 2),
+                        check=False,
+                    )
+                    if rc == 0:
+                        break
+                    print(f"[colab_pilot] chunk {idx + 1}/{n_chunks} retry {attempt + 1}/3...", flush=True)
+                    time.sleep(2.0)
+                else:
+                    raise RuntimeError(f"Chunk upload failed for {part_name}: {out[-400:]}")
+                remote_parts.append(remote_part)
+                print(f"  uploaded chunk {idx + 1}/{n_chunks} ({len(data) / 1e6:.1f} MB)", flush=True)
+
+    reassemble_code = (
+        "import os; "
+        f"parts = {remote_parts!r}; "
+        f"dst = {remote_path!r}; "
+        "os.makedirs(os.path.dirname(dst) or '/content', exist_ok=True); "
+        "with open(dst, 'wb') as out:\n"
+        "  for p in parts:\n"
+        "    with open(p, 'rb') as f: out.write(f.read())\n"
+        "    os.remove(p)\n"
+        "print('ASSEMBLED:', dst, os.path.getsize(dst))\n"
+    )
+    _run_cli(["colab", "exec", "-s", session, "-c", reassemble_code, "--timeout", "120"], stream=True, check=True)
+
+
 def train_sft_remote(
     *,
     session: str = "gga_gpu",
@@ -262,15 +332,15 @@ def train_sft_remote(
     if not train_jsonl.is_file():
         raise FileNotFoundError(f"Train JSONL not found: {train_jsonl}")
 
-    remote_train = f"/content/{run_name}_train.jsonl"
+    remote_train = f"/content/datasets/{train_jsonl.name}"
     print(f"[colab_pilot] Uploading {train_jsonl.name} -> {remote_train}...", flush=True)
-    _run_cli(["colab", "upload", "-s", session, str(train_jsonl), remote_train], stream=True, check=True)
+    upload_file_reliable(session, train_jsonl, remote_train)
 
     remote_val = ""
     if val_jsonl is not None and val_jsonl.is_file():
-        remote_val = f"/content/{run_name}_val.jsonl"
+        remote_val = f"/content/datasets/{val_jsonl.name}"
         print(f"[colab_pilot] Uploading {val_jsonl.name} -> {remote_val}...", flush=True)
-        _run_cli(["colab", "upload", "-s", session, str(val_jsonl), remote_val], stream=True, check=True)
+        upload_file_reliable(session, val_jsonl, remote_val)
 
     env = {
         "GGA_TRAIN_JSONL": remote_train,
