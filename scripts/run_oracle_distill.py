@@ -518,6 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--concurrency", type=int, default=1, help="Parallel Playwright workers hitting vLLM continuous batching (e.g. 3-4 on A100).")
     parser.add_argument("--ticks", type=int, default=40)
     parser.add_argument("--episodes-per-game", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--allow-zero-score", action="store_true")
     parser.add_argument("--dsl", action="store_true", help="Export completions in terse 1-line S1 DSL format.")
     parser.add_argument("--image-mode", default="single_image", choices=["single_image", "motion_strip", "multi_image"])
@@ -585,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
         require_positive_score=not args.allow_zero_score,
         image_mode=args.image_mode,
         output_format="dsl" if args.dsl else "json",
+        seed=args.seed,
         concurrency=args.concurrency,
     )
     return 0
