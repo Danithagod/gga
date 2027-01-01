@@ -239,9 +239,9 @@ def render_retry_crosshair(
     rgb: np.ndarray,
     last_click_norm1000: tuple[float, float] | list[float],
     *,
-    label: str = "PREV",
+    label: str = "",
 ) -> np.ndarray:
-    """Draw a high-visibility red retry crosshair at `last_click_norm1000` (`PrecisionCUA`)."""
+    """Draw a clean, minimal retry ring at `last_click_norm1000` (`PrecisionCUA`)."""
     arr = np.asarray(rgb, dtype=np.uint8)
     h, w = arr.shape[:2]
     if h < 16 or w < 16:
@@ -254,18 +254,62 @@ def render_retry_crosshair(
 
     img = Image.fromarray(arr, mode="RGB")
     draw = ImageDraw.Draw(img, "RGBA")
-    r = 14
-    draw.ellipse([(cx - r, cy - r), (cx + r, cy + r)], outline=(255, 55, 70, 245), width=3)
-    draw.line([(cx - r - 6, cy), (cx + r + 6, cy)], fill=(255, 55, 70, 245), width=2)
-    draw.line([(cx, cy - r - 6), (cx, cy + r + 6)], fill=(255, 55, 70, 245), width=2)
-    font = _overlay_font(10)
-    tag = f"{label} ({int(round(nx * 1000))},{int(round(ny * 1000))})"
-    tw = int(draw.textlength(tag, font=font)) + 6
-    bx = cx - tw - 8 if cx > w - tw - 20 else cx + 10
-    by = max(14, min(h - 16, cy - 12))
-    draw.rectangle([(bx, by), (bx + tw, by + 13)], fill=(140, 18, 28, 215))
-    draw.text((bx + 3, by + 1), tag, fill=(255, 240, 242, 250), font=font)
+    r = 10
+    draw.ellipse([(cx - r, cy - r), (cx + r, cy + r)], outline=(255, 55, 70, 235), width=2)
+    draw.line([(cx - r - 4, cy), (cx + r + 4, cy)], fill=(255, 55, 70, 225), width=2)
+    draw.line([(cx, cy - r - 4), (cx, cy + r + 4)], fill=(255, 55, 70, 225), width=2)
+    if label:
+        font = _overlay_font(10)
+        tag = f"{label} ({int(round(nx * 1000))},{int(round(ny * 1000))})"
+        tw = int(draw.textlength(tag, font=font)) + 6
+        bx = cx - tw - 8 if cx > w - tw - 20 else cx + 10
+        by = max(14, min(h - 16, cy - 12))
+        draw.rectangle([(bx, by), (bx + tw, by + 13)], fill=(140, 18, 28, 215))
+        draw.text((bx + 3, by + 1), tag, fill=(255, 240, 242, 250), font=font)
     return np.asarray(img, dtype=np.uint8)
+
+
+def find_salient_click_snap(
+    rgb: np.ndarray,
+    nx_1000: float,
+    ny_1000: float,
+    *,
+    radius_1000: int = 85,
+    tried_1000: Sequence[tuple[float, float]] = (),
+) -> tuple[int, int] | None:
+    """Pure-RGB visual servoing snap: find nearest salient high-contrast patch center around a missed click."""
+    arr = np.asarray(rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+    if h < 24 or w < 24:
+        return None
+    cx = int(round(max(0.0, min(1000.0, float(nx_1000))) * (w - 1) / 1000.0))
+    cy = int(round(max(0.0, min(1000.0, float(ny_1000))) * (h - 1) / 1000.0))
+    rx = max(8, int(round(radius_1000 * w / 1000.0)))
+    ry = max(8, int(round(radius_1000 * h / 1000.0)))
+    x0, x1 = max(0, cx - rx), min(w, cx + rx)
+    y0, y1 = max(0, cy - ry), min(h, cy + ry)
+    patch = arr[y0:y1, x0:x1].astype(np.float32)
+    if patch.shape[0] < 6 or patch.shape[1] < 6:
+        return None
+    border = np.concatenate([patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]], axis=0)
+    bg = np.median(border, axis=0)
+    dist = np.abs(patch - bg).mean(axis=2)
+    sat = patch.max(axis=2) - patch.min(axis=2)
+    score = dist + 0.5 * sat
+    thresh = max(35.0, float(np.percentile(score, 85)))
+    mask = score >= thresh
+    if int(mask.sum()) < 25:
+        return None
+    ys, xs = np.where(mask)
+    wgt = score[mask]
+    tx = (x0 + float(np.average(xs, weights=wgt))) * 1000.0 / max(w - 1, 1)
+    ty = (y0 + float(np.average(ys, weights=wgt))) * 1000.0 / max(h - 1, 1)
+    if float(np.hypot(tx - nx_1000, ty - ny_1000)) < 12.0:
+        return None
+    for ox, oy in tried_1000:
+        if float(np.hypot(tx - ox, ty - oy)) < 14.0:
+            return None
+    return (max(0, min(1000, int(round(tx)))), max(0, min(1000, int(round(ty)))))
 
 
 def render_labeled_contact_sheet(

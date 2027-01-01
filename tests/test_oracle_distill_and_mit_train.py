@@ -95,8 +95,8 @@ def test_oracle_distill_blocks_eval_games_and_exports_both_formats(tmp_path: Pat
     game_html.write_text(
         """<!doctype html>
 <html><body style="margin:0;background:#111;color:#fff">
-<div id="score">0</div>
 <div id="pad" style="position:fixed;inset:0;background:#2244aa"></div>
+<div id="score" style="position:fixed;top:20px;left:20px;font-size:64px;z-index:10">0</div>
 <script>
 let sc = 0;
 window.addEventListener('pointerdown', () => { sc += 10; document.getElementById('score').textContent = String(sc); });
@@ -126,7 +126,7 @@ window.addEventListener('keydown', () => { sc += 5; document.getElementById('sco
         agent_factory=lambda: SplitReflexPlannerAgent(
             config=Arch2Config(enable_async_thread=False, enable_tier0_plant=False)
         ),
-        ticks=5,
+        ticks=12,
         episodes_per_game=1,
         require_positive_score=False,
         val_fraction=0.0,

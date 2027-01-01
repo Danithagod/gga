@@ -9,6 +9,7 @@ Conditioned on (I_{t-1}, I_t, B_t, a_{t:t+d}), predicts:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Protocol
 
 import numpy as np
@@ -24,6 +25,7 @@ from gga_core.protocol_helpers import (
 from gga_core.visual_prompts import (
     compute_changed_pixel_fraction,
     compute_playfield_dhash,
+    find_salient_click_snap,
     hamming_distance_64,
 )
 
@@ -146,6 +148,7 @@ class System1ReflexActor:
         self.loop_detected: bool = False
         self._dhash_window: list[int] = []
         self._last_click_norm1000: tuple[int, int] | None = None
+        self._tried_stagnant_clicks: list[tuple[int, int]] = []
         self._last_changed_frac: float = 1.0
 
     @property
@@ -162,6 +165,7 @@ class System1ReflexActor:
         self.loop_detected = False
         self._dhash_window.clear()
         self._last_click_norm1000 = None
+        self._tried_stagnant_clicks.clear()
         self._last_changed_frac = 1.0
 
     def observe_external_frame(self, frame_rgb: np.ndarray) -> None:
@@ -191,6 +195,7 @@ class System1ReflexActor:
                 self.stagnant_turns = 0
                 self.frozen_turns = 0
                 self._last_click_norm1000 = None
+                self._tried_stagnant_clicks.clear()
             else:
                 self.stagnant_turns += 1
                 if self.motion_armed and changed_frac < 0.0002:
@@ -239,20 +244,67 @@ class System1ReflexActor:
                 kwargs["vicor_guide"] = vicor_guide
         pred = self.backend.predict_chunk(**kwargs)
 
-        # Remember normalized click coord so PrecisionCUA draws a red retry crosshair if pixels stagnate
+        # Pure-RGB visual servoing: if pixels stagnated and the VLM repeats a stationary click on
+        # the exact same missed spot, snap to the nearest salient UI button center (or tight spiral)
+        # so deterministic T=0 inference never deadlocks on a button edge!
         vw, vh = max(1, vp[0]), max(1, vp[1])
         click_xy: tuple[int, int] | None = None
+        click_coords_px: set[tuple[int, int]] = set()
         for st in pred.steps:
             if isinstance(st, dict) and (st.get("buttons") or []) and st.get("x") is not None and st.get("y") is not None:
                 try:
-                    cx = max(0, min(1000, int(round(float(st["x"]) * 1000.0 / max(vw - 1, 1)))))
-                    cy = max(0, min(1000, int(round(float(st["y"]) * 1000.0 / max(vh - 1, 1)))))
-                    click_xy = (cx, cy)
-                    break
+                    px_i, py_i = int(round(float(st["x"]))), int(round(float(st["y"])))
+                    click_coords_px.add((px_i, py_i))
+                    if click_xy is None:
+                        cx = max(0, min(1000, int(round(px_i * 1000.0 / max(vw - 1, 1)))))
+                        cy = max(0, min(1000, int(round(py_i * 1000.0 / max(vh - 1, 1)))))
+                        click_xy = (cx, cy)
                 except (TypeError, ValueError):
                     pass
+
+        if (
+            click_xy is not None
+            and len(click_coords_px) == 1
+            and self.stagnant_turns >= 1
+            and any(math.hypot(click_xy[0] - ox, click_xy[1] - oy) <= 18.0 for ox, oy in self._tried_stagnant_clicks)
+        ):
+            snapped = find_salient_click_snap(
+                curr_rgb,
+                click_xy[0],
+                click_xy[1],
+                radius_1000=85,
+                tried_1000=self._tried_stagnant_clicks,
+            )
+            if snapped is None:
+                for dx, dy in ((-32, -32), (0, -38), (32, -24), (-38, 0), (0, 34)):
+                    cand = (max(10, min(990, click_xy[0] + dx)), max(10, min(990, click_xy[1] + dy)))
+                    if all(math.hypot(cand[0] - ox, cand[1] - oy) >= 16.0 for ox, oy in self._tried_stagnant_clicks):
+                        snapped = cand
+                        break
+            if snapped is not None:
+                nx_px, ny_px = norm_to_pixel((snapped[0] / 1000.0, snapped[1] / 1000.0), (vw, vh))
+                new_steps: list[dict[str, Any]] = []
+                for st in pred.steps:
+                    if isinstance(st, dict) and st.get("x") is not None and st.get("y") is not None:
+                        st_copy = dict(st)
+                        st_copy["x"] = nx_px
+                        st_copy["y"] = ny_px
+                        new_steps.append(st_copy)
+                    else:
+                        new_steps.append(st)
+                pred = ReflexPrediction(
+                    target_xy=(snapped[0] / 1000.0, snapped[1] / 1000.0),
+                    steps=tuple(new_steps),
+                    confidence=pred.confidence,
+                    thought=pred.thought,
+                )
+                click_xy = snapped
+
         if click_xy is not None:
             self._last_click_norm1000 = click_xy
+            self._tried_stagnant_clicks.append(click_xy)
+            if len(self._tried_stagnant_clicks) > 6:
+                self._tried_stagnant_clicks = self._tried_stagnant_clicks[-6:]
 
         self._prev_frame = curr_rgb
         self.last_prediction = pred
