@@ -406,7 +406,11 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
         changed_frac, mean_l1 = self._scene_change_metrics(obs)
         thresh_frac = 0.02 if menu_goal_active else 0.08
         thresh_l1 = 2.5 if menu_goal_active else 10.0
-        major_scene_cut = changed_frac >= 0.25 and (self._game_turn - self._last_s2_turn >= 2)
+        major_scene_cut = (
+            changed_frac >= 0.45
+            and mean_l1 >= 25.0
+            and (self._game_turn - self._last_s2_turn >= 3)
+        )
         scene_shifted = (
             (self._game_turn - self._last_s2_turn >= min_gap)
             and (changed_frac >= thresh_frac or mean_l1 >= thresh_l1)
@@ -415,6 +419,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             self._update_s2_thumb(obs)
         if major_scene_cut:
             self.system2.bump_scene_epoch()
+            self._last_s2_turn = self._game_turn
 
         stuck_needs_coach = (stagnant >= 3 or self.system1.loop_detected or self.system1.is_frozen) and (
             self._game_turn - self._last_s2_turn >= 2
@@ -453,7 +458,10 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
             )
 
         if not climbing_silent:
-            self.system2.submit_observation(s2_obs, urgent=(refused_prev or scene_shifted or stuck_needs_coach))
+            urgent_s2 = bool(refused_prev or scene_shifted or stuck_needs_coach)
+            self.system2.submit_observation(s2_obs, urgent=urgent_s2)
+            if self.config.enable_async_thread and (self._game_turn == 1 or urgent_s2):
+                self._last_s2_turn = self._game_turn
             if not self.config.enable_async_thread and (
                 self._game_turn == 1
                 or scene_shifted
