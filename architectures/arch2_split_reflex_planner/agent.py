@@ -74,7 +74,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     reasoning_effort=self.config.s1_reasoning_effort,
                     strict_json_mode=self.config.strict_json_mode,
                     enable_thinking=s1_think,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": s1_think}},
+                    extra_body={} if "adaptionlabs.ai" in s1_url else {"chat_template_kwargs": {"enable_thinking": s1_think}},
                 ),
                 fallback_backend=LocalMockSystem1Backend(),
             )
@@ -98,7 +98,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     reasoning_effort=self.config.s2_reasoning_effort,
                     strict_json_mode=False,
                     enable_thinking=s2_think,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": s2_think}},
+                    extra_body={} if "adaptionlabs.ai" in s2_url else {"chat_template_kwargs": {"enable_thinking": s2_think}},
                 ),
                 fallback_backend=None,
             )
@@ -121,7 +121,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     reasoning_effort=self.config.s2_reasoning_effort,
                     strict_json_mode=False,
                     enable_thinking=s2_think,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": s2_think}},
+                    extra_body={} if "adaptionlabs.ai" in str(system1_backend.config.base_url) else {"chat_template_kwargs": {"enable_thinking": s2_think}},
                 ),
                 fallback_backend=None,
             )
@@ -219,7 +219,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                 reasoning_effort=s1_reasoning_effort,
                 strict_json_mode=strict_json_mode,
                 enable_thinking=s1_think,
-                extra_body={"chat_template_kwargs": {"enable_thinking": s1_think}},
+                extra_body={} if "adaptionlabs.ai" in system1_url else {"chat_template_kwargs": {"enable_thinking": s1_think}},
             ),
             fallback_backend=LocalMockSystem1Backend(),
         )
@@ -238,7 +238,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     reasoning_effort=s2_reasoning_effort,
                     strict_json_mode=False,
                     enable_thinking=s2_think,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": s2_think}},
+                    extra_body={} if "adaptionlabs.ai" in system2_url else {"chat_template_kwargs": {"enable_thinking": s2_think}},
                 ),
                 fallback_backend=None,
             )
@@ -257,7 +257,7 @@ class SplitReflexPlannerAgent(BaseGGAAgent):
                     reasoning_effort=s2_reasoning_effort,
                     strict_json_mode=False,
                     enable_thinking=s2_think,
-                    extra_body={"chat_template_kwargs": {"enable_thinking": s2_think}},
+                    extra_body={} if "adaptionlabs.ai" in system1_url else {"chat_template_kwargs": {"enable_thinking": s2_think}},
                 ),
                 fallback_backend=None,
             )

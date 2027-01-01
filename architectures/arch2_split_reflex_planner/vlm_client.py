@@ -549,12 +549,30 @@ class OpenAICompatibleVLMClient:
         t0 = time.perf_counter()
         try:
             resp = self._client.post(url, json=payload, headers=headers)
-            # Gracefully retry without response_format / reasoning_effort if backend rejects them
-            if resp.status_code == 400 and ("response_format" in payload or "reasoning_effort" in payload):
+            # Gracefully retry without optional vendor fields if backend rejects them with 400
+            if resp.status_code == 400 and any(
+                k in payload for k in ("response_format", "reasoning_effort", "chat_template_kwargs")
+            ):
                 payload_retry = {
-                    k: v for k, v in payload.items() if k not in ("response_format", "reasoning_effort")
+                    k: v
+                    for k, v in payload.items()
+                    if k not in ("response_format", "reasoning_effort", "chat_template_kwargs")
                 }
                 resp = self._client.post(url, json=payload_retry, headers=headers)
+            # Polite single retry on transient 429 rate-limit burst
+            if resp.status_code == 429:
+                retry_s = min(8.0, float(resp.headers.get("retry-after") or 3.5))
+                time.sleep(max(1.0, retry_s))
+                resp = self._client.post(url, json=payload, headers=headers)
+                if resp.status_code == 400 and any(
+                    k in payload for k in ("response_format", "reasoning_effort", "chat_template_kwargs")
+                ):
+                    payload_retry = {
+                        k: v
+                        for k, v in payload.items()
+                        if k not in ("response_format", "reasoning_effort", "chat_template_kwargs")
+                    }
+                    resp = self._client.post(url, json=payload_retry, headers=headers)
             resp.raise_for_status()
             data = resp.json()
             choices = data.get("choices") or []
