@@ -241,6 +241,22 @@ def stop_remote_vllm(*, session: str = "gga_gpu") -> dict[str, Any]:
     return colab_exec_file(session, REMOTE_SCRIPTS_DIR / "colab_stop_vllm.py", timeout=60.0)
 
 
+def _colab_exec_inline(session: str, code: str, *, timeout: float = 120.0, stream: bool = False, check: bool = True) -> tuple[int, str]:
+    """Run an inline Python snippet on Colab by writing it to a temp script for `colab exec -f`."""
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
+        fh.write(code)
+        tmp_path = fh.name
+    try:
+        return _run_cli(["colab", "exec", "-s", session, "-f", tmp_path, "--timeout", str(timeout)], stream=stream, check=check)
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 def upload_file_reliable(
     session: str,
     local_path: Path,
@@ -248,13 +264,15 @@ def upload_file_reliable(
     *,
     chunk_mb: int = 18,
 ) -> None:
-    """Upload a local file to Colab, automatically chunking files >20 MB to avoid HTTP write timeouts."""
+    """Upload a local file to Colab, automatically chunking files >18 MB to avoid HTTP write timeouts."""
     size_bytes = local_path.stat().st_size
     check_code = (
-        f"import os; p={remote_path!r}; os.makedirs(os.path.dirname(p) or '/content', exist_ok=True); "
-        f"print('ALREADY_OK' if (os.path.isfile(p) and os.path.getsize(p)=={size_bytes}) else 'NEED_UPLOAD')"
+        f"import os\n"
+        f"p = {remote_path!r}\n"
+        f"os.makedirs(os.path.dirname(p) or '/content', exist_ok=True)\n"
+        f"print('ALREADY_OK' if (os.path.isfile(p) and os.path.getsize(p) == {size_bytes}) else 'NEED_UPLOAD')\n"
     )
-    rc_chk, out_chk = _run_cli(["colab", "exec", "-s", session, "-c", check_code, "--timeout", "30"], stream=False, check=False)
+    rc_chk, out_chk = _colab_exec_inline(session, check_code, timeout=60.0, stream=False, check=False)
     if rc_chk == 0 and "ALREADY_OK" in out_chk:
         print(f"[colab_pilot] Reusing cached remote file {remote_path} ({size_bytes / 1e6:.1f} MB)", flush=True)
         return
@@ -298,17 +316,18 @@ def upload_file_reliable(
                 print(f"  uploaded chunk {idx + 1}/{n_chunks} ({len(data) / 1e6:.1f} MB)", flush=True)
 
     reassemble_code = (
-        "import os; "
-        f"parts = {remote_parts!r}; "
-        f"dst = {remote_path!r}; "
-        "os.makedirs(os.path.dirname(dst) or '/content', exist_ok=True); "
+        "import os\n"
+        f"parts = {remote_parts!r}\n"
+        f"dst = {remote_path!r}\n"
+        "os.makedirs(os.path.dirname(dst) or '/content', exist_ok=True)\n"
         "with open(dst, 'wb') as out:\n"
-        "  for p in parts:\n"
-        "    with open(p, 'rb') as f: out.write(f.read())\n"
-        "    os.remove(p)\n"
+        "    for p in parts:\n"
+        "        with open(p, 'rb') as f:\n"
+        "            out.write(f.read())\n"
+        "        os.remove(p)\n"
         "print('ASSEMBLED:', dst, os.path.getsize(dst))\n"
     )
-    _run_cli(["colab", "exec", "-s", session, "-c", reassemble_code, "--timeout", "120"], stream=True, check=True)
+    _colab_exec_inline(session, reassemble_code, timeout=120.0, stream=True, check=True)
 
 
 def train_sft_remote(
