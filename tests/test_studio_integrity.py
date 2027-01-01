@@ -327,3 +327,34 @@ def test_short_model_list_is_checked_again(tmp_path, monkeypatch):
     for left in (3, 1, 0):  # First look, a later look that comes back short, and a complete one.
         assert orch.runtime_info(refresh=True).default_model == "vultr/deepseek-v4.1-flash-1214"
         assert len(answers) == left
+
+
+def test_export_manifests_preserves_sealed_eval_and_mit_human(tmp_path: Path) -> None:
+    """Promoting a train game in Studio must NEVER prune sealed eval_games/ or train_games/mit_human/."""
+    cat = _catalog(tmp_path)
+    # Seed sealed eval_games/
+    eval_dir = cat.eval_games_dir
+    eval_game_dir = eval_dir / "eval_galaga"
+    eval_game_dir.mkdir(parents=True, exist_ok=True)
+    eval_html = eval_game_dir / "index.html"
+    eval_html.write_text("<html><body>sealed eval</body></html>", encoding="utf-8")
+    eval_manifest = eval_dir / "manifest.json"
+    eval_manifest_payload = json.dumps({"sealed_eval_only": True, "games": [{"game_id": "eval_galaga"}]})
+    eval_manifest.write_text(eval_manifest_payload, encoding="utf-8")
+
+    # Seed train_games/mit_human/
+    mit_dir = cat.train_games_dir / "mit_human" / "mit_snake"
+    mit_dir.mkdir(parents=True, exist_ok=True)
+    mit_html = mit_dir / "index.html"
+    mit_html.write_text("<html><body>mit human snake</body></html>", encoding="utf-8")
+    mit_manifest = cat.train_games_dir / "mit_human" / "manifest.json"
+    mit_manifest.write_text(json.dumps({"games": [{"game_id": "mit_snake"}]}), encoding="utf-8")
+
+    # Trigger export_manifests (as happens on promote)
+    cat.export_manifests()
+
+    assert eval_html.is_file() and eval_html.read_text(encoding="utf-8") == "<html><body>sealed eval</body></html>"
+    assert eval_manifest.read_text(encoding="utf-8") == eval_manifest_payload
+    assert mit_html.is_file() and mit_html.read_text(encoding="utf-8") == "<html><body>mit human snake</body></html>"
+    assert mit_manifest.is_file()
+

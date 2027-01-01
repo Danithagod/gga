@@ -914,10 +914,26 @@ class StudioCatalog:
                     synced.add(dst_f)
                 return synced
 
+            # Check if eval_games/ is sealed by external human MIT importer (`sealed_eval_only: true`).
+            eval_manifest_path = self.eval_games_dir / "manifest.json"
+            eval_dir_is_sealed = False
+            if eval_manifest_path.is_file():
+                try:
+                    raw_em = json.loads(eval_manifest_path.read_text(encoding="utf-8"))
+                    if raw_em.get("sealed_eval_only") is True:
+                        eval_dir_is_sealed = True
+                except Exception:
+                    pass
+            if not eval_dir_is_sealed and self.eval_games_dir.is_dir():
+                if any(p.is_dir() and p.name.startswith("eval_") for p in self.eval_games_dir.iterdir()):
+                    eval_dir_is_sealed = True
+
             for entry in entries:
                 if entry.status not in ("train", "eval"):
                     continue
                 if entry.status == "eval" and not entry.eval_eligible:
+                    continue
+                if entry.status == "eval" and eval_dir_is_sealed:
                     continue
 
                 is_eval = entry.status == "eval"
@@ -987,14 +1003,18 @@ class StudioCatalog:
                 target_items.append(item)
 
             # Prune stale/rejected exported .html files and obsolete bundle directories
+            # NEVER prune externally imported `train_games/mit_human/` or sealed `eval_games/`!
             pruned = 0
-            for root_dir, desired_files, desired_dirs in (
-                (self.train_games_dir, desired_train_files, desired_train_dirs),
-                (self.eval_games_dir, desired_eval_files, desired_eval_dirs),
-            ):
+            prune_targets = [(self.train_games_dir, desired_train_files, desired_train_dirs)]
+            if not eval_dir_is_sealed:
+                prune_targets.append((self.eval_games_dir, desired_eval_files, desired_eval_dirs))
+
+            for root_dir, desired_files, desired_dirs in prune_targets:
                 if not root_dir.is_dir():
                     continue
                 for existing_html in root_dir.rglob("*.html"):
+                    if "mit_human" in existing_html.parts:
+                        continue
                     resolved_f = existing_html.resolve()
                     if resolved_f not in desired_files:
                         try:
@@ -1004,7 +1024,7 @@ class StudioCatalog:
                             pass
                 # Prune bundle subdirectories inside <root>/<genre>/<game_id>/ no longer desired
                 for genre_dir in root_dir.iterdir():
-                    if not genre_dir.is_dir():
+                    if not genre_dir.is_dir() or genre_dir.name == "mit_human":
                         continue
                     for sub in genre_dir.iterdir():
                         if sub.is_dir() and sub.resolve() not in desired_dirs:
@@ -1016,9 +1036,9 @@ class StudioCatalog:
                     self.train_games_dir / "manifest.json",
                     json.dumps({"games": train_items}, indent=2),
                 )
-            if eval_items or (self.eval_games_dir / "manifest.json").is_file():
+            if not eval_dir_is_sealed and (eval_items or eval_manifest_path.is_file()):
                 _atomic_write_text(
-                    self.eval_games_dir / "manifest.json",
+                    eval_manifest_path,
                     json.dumps({"games": eval_items}, indent=2),
                 )
             return {
