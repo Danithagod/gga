@@ -694,8 +694,9 @@ def build_system1_user_text(
     )
     if last_click_norm1000 is not None and enable_visual_overlays:
         overlay_note += (
-            f" Red PREV crosshair marks last missed click ({int(round(last_click_norm1000[0]))},"
-            f"{int(round(last_click_norm1000[1]))}) — adjust away from it."
+            f" Note: the red PREV marker is ONLY a debug annotation showing your previous click at "
+            f"({int(round(last_click_norm1000[0]))},{int(round(last_click_norm1000[1]))}) (NOT an in-game object) — "
+            f"if clicking a button/tile, adjust your click coordinates directly onto the button label."
         )
     mode_hint = (
         "Side-by-side motion strip [LEFT=previous | RIGHT=current]. Ground all coordinates on RIGHT half in [0..1000]."
@@ -768,9 +769,9 @@ def build_system1_user_text(
         )
     elif stagnant_turns >= 2:
         lines.append(
-            f"WARNING: Screen pixels UNCHANGED for {stagnant_turns} turns! "
-            "Your previous action had ZERO effect. STOP pressing Space/Enter/R to 'start' — the game is likely ALREADY ACTIVE. "
-            "Switch NOW to a DIFFERENT gameplay input from Game Controls (e.g., ArrowRight/d/w/ArrowUp to move, or left-click an active board tile/unit)."
+            f"WARNING: Screen pixels UNCHANGED for {stagnant_turns} turns — your last input had ZERO effect! "
+            "Check the screenshot carefully: (a) if a Start/Play/Hero/Tower button is visible, click DIRECTLY on the center of its text/icon with a new [x,y] coordinate; "
+            "(b) if gameplay is ALREADY active, switch to a DIFFERENT control from Game Controls (movement keys OR clicking an active tile/unit)."
         )
     if vicor_guide:
         lines.append(f"ViCoR Event Triggered — Visual Cue: {vicor_guide[:240]}")
