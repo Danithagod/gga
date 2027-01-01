@@ -242,14 +242,30 @@ def stop_remote_vllm(*, session: str = "gga_gpu") -> dict[str, Any]:
 
 
 def _colab_exec_inline(session: str, code: str, *, timeout: float = 120.0, stream: bool = False, check: bool = True) -> tuple[int, str]:
-    """Run an inline Python snippet on Colab by writing it to a temp script for `colab exec -f`."""
+    """Run an inline Python snippet on Colab by writing it to a temp script for `colab exec -f` (with retry)."""
     import tempfile
 
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
         fh.write(code)
         tmp_path = fh.name
     try:
-        return _run_cli(["colab", "exec", "-s", session, "-f", tmp_path, "--timeout", str(timeout)], stream=stream, check=check)
+        last_rc, last_out = 1, ""
+        for attempt in range(3):
+            last_rc, last_out = _run_cli(
+                ["colab", "exec", "-s", session, "-f", tmp_path, "--timeout", str(timeout)],
+                stream=stream,
+                check=False,
+            )
+            if last_rc == 0:
+                return last_rc, last_out
+            if "Connection was lost" in last_out and attempt < 2:
+                print(f"[colab_pilot] Transient websocket drop; retrying exec ({attempt + 2}/3)...", flush=True)
+                time.sleep(3.0)
+                continue
+            break
+        if check and last_rc != 0:
+            raise RuntimeError(f"colab exec failed (exit {last_rc}):\n{last_out[-800:]}")
+        return last_rc, last_out
     finally:
         try:
             os.remove(tmp_path)
